@@ -73,7 +73,7 @@ export type AccountRole =
 export type TaxCodeTemplate = {
   code: string;
   name: string;
-  rateBp: number;
+  ratePpm: number;
   kind: "vat" | "sales_tax" | "zero_rated" | "exempt" | "reverse_charge" | "out_of_scope";
   appliesTo: "sales" | "purchases" | "both";
   reclaimable: boolean;
@@ -104,7 +104,7 @@ export type TaxAggregateRow = {
   code: string;
   name: string;
   kind: TaxCodeTemplate["kind"];
-  rateBp: number;
+  ratePpm: number;
   reclaimable: boolean;
   reportBox?: string;
   /** Which input-tax account the recoverable side posted to. Some returns split

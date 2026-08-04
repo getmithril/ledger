@@ -12,7 +12,7 @@
 import { fail } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { normalizeCurrency } from "../lib/money";
-import { asObject, bool, enumOf, optStr, rejectUnknown, str } from "../lib/request";
+import { asObject, bool, enumOf, optStr, rejectUnknown, str, readAddress } from "../lib/request";
 import { getJurisdiction, listJurisdictions } from "../jurisdictions";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
@@ -110,7 +110,7 @@ export async function createEntity(ctx: WriteCtx, input: OpInput) {
       pack.defaultFilingFrequency,
     ),
     taxScheme: taxScheme ?? pack.taxSchemes[0]?.code,
-    address: body.address as never,
+    address: readAddress(body.address),
     status: "active",
     counters: {},
     externalId,
@@ -146,7 +146,7 @@ export async function createEntity(ctx: WriteCtx, input: OpInput) {
         entityId,
         code: t.code,
         name: t.name,
-        rateBp: t.rateBp,
+        ratePpm: t.ratePpm,
         kind: t.kind,
         appliesTo: t.appliesTo,
         reclaimable: t.reclaimable,
@@ -322,7 +322,7 @@ export async function updateEntity(ctx: WriteCtx, input: OpInput) {
     }
     patch.taxScheme = scheme;
   }
-  if (body.address !== undefined) patch.address = body.address;
+  if (body.address !== undefined) patch.address = readAddress(body.address);
   if (body.status !== undefined) patch.status = enumOf(body, "status", ["active", "archived"] as const);
 
   // The functional currency is deliberately absent from PATCH_FIELDS. Changing
@@ -386,8 +386,8 @@ export async function getJurisdictionOp(_ctx: ReadCtx, input: OpInput) {
     tax_codes: pack.taxCodes({ subdivision: input.query.subdivision }).map((t) => ({
       code: t.code,
       name: t.name,
-      rate_bp: t.rateBp,
-      rate_percent: t.rateBp / 100,
+      rate_ppm: t.ratePpm,
+      rate_percent: t.ratePpm / 10_000,
       kind: t.kind,
       applies_to: t.appliesTo,
       reclaimable: t.reclaimable,

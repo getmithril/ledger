@@ -86,32 +86,32 @@ const accounts: AccountTemplate[] = [
 ];
 
 /**
- * State-level sales tax rates in basis points, current as of 2025.
+ * State-level sales tax rates in parts per million, current as of 2025.
  * State component only — local jurisdictions add on top, often substantially
  * (Chicago's combined rate is over 10% against Illinois' 6.25% state rate).
  * NH, OR, MT, DE have no state sales tax; AK has no state rate but permits
  * local ones.
+ *
+ * Four states quote three decimals — MN 6.875%, MO 4.225%, NJ 6.625%,
+ * NM 4.875% — and basis points could not hold them, so they used to be stored
+ * as ten-thousandths and divided back down, which turned MN into 6.88%. Parts
+ * per million hold every one of them exactly and the special case is gone.
  */
-const STATE_RATE_BP: Record<string, number> = {
-  AL: 400, AK: 0, AZ: 560, AR: 650, CA: 725, CO: 290, CT: 635, DE: 0,
-  FL: 600, GA: 400, HI: 400, ID: 600, IL: 625, IN: 700, IA: 600, KS: 650,
-  KY: 600, LA: 445, ME: 550, MD: 600, MA: 625, MI: 600, MN: 6875, MS: 700,
-  MO: 4225, MT: 0, NE: 550, NV: 685, NH: 0, NJ: 6625, NM: 4875, NY: 400,
-  NC: 475, ND: 500, OH: 575, OK: 450, OR: 0, PA: 600, RI: 700, SC: 600,
-  SD: 420, TN: 700, TX: 625, UT: 610, VT: 600, VA: 530, WA: 650, WV: 600,
-  WI: 500, WY: 400, DC: 600,
+const STATE_RATE_PPM: Record<string, number> = {
+  AL: 40000, AK: 0, AZ: 56000, AR: 65000, CA: 72500, CO: 29000, CT: 63500,
+  DE: 0, FL: 60000, GA: 40000, HI: 40000, ID: 60000, IL: 62500, IN: 70000,
+  IA: 60000, KS: 65000, KY: 60000, LA: 44500, ME: 55000, MD: 60000,
+  MA: 62500, MI: 60000, MN: 68750, MS: 70000, MO: 42250, MT: 0, NE: 55000,
+  NV: 68500, NH: 0, NJ: 66250, NM: 48750, NY: 40000, NC: 47500, ND: 50000,
+  OH: 57500, OK: 45000, OR: 0, PA: 60000, RI: 70000, SC: 60000, SD: 42000,
+  TN: 70000, TX: 62500, UT: 61000, VT: 60000, VA: 53000, WA: 65000,
+  WV: 60000, WI: 50000, WY: 40000, DC: 60000,
 };
 
-// MN, MO, NJ, NM are quoted to three decimals (6.875%, 4.225%, 6.625%, 4.875%)
-// and so are stored as ten-thousandths above; normalize them back to bp.
-const THREE_DECIMAL_STATES = new Set(["MN", "MO", "NJ", "NM"]);
-
-function stateRateBp(subdivision?: string): number | null {
+function stateRatePpm(subdivision?: string): number | null {
   if (!subdivision) return null;
-  const key = subdivision.toUpperCase();
-  const raw = STATE_RATE_BP[key];
-  if (raw === undefined) return null;
-  return THREE_DECIMAL_STATES.has(key) ? Math.round(raw / 10) : raw;
+  const raw = STATE_RATE_PPM[subdivision.toUpperCase()];
+  return raw === undefined ? null : raw;
 }
 
 const STATE_NAMES: Record<string, string> = {
@@ -130,13 +130,13 @@ const STATE_NAMES: Record<string, string> = {
 };
 
 function taxCodes({ subdivision }: { subdivision?: string }): TaxCodeTemplate[] {
-  const rate = stateRateBp(subdivision);
+  const rate = stateRatePpm(subdivision);
   const state = subdivision?.toUpperCase();
   const codes: TaxCodeTemplate[] = [
     {
       code: "NON-TAXABLE",
       name: "Non-taxable sale",
-      rateBp: 0,
+      ratePpm: 0,
       kind: "exempt",
       appliesTo: "sales",
       reclaimable: false,
@@ -147,7 +147,7 @@ function taxCodes({ subdivision }: { subdivision?: string }): TaxCodeTemplate[] 
     {
       code: "OUT-OF-SCOPE",
       name: "Outside sales tax scope",
-      rateBp: 0,
+      ratePpm: 0,
       kind: "out_of_scope",
       appliesTo: "both",
       reclaimable: false,
@@ -157,13 +157,13 @@ function taxCodes({ subdivision }: { subdivision?: string }): TaxCodeTemplate[] 
     {
       code: "PURCHASE-TAX",
       name: "Sales tax paid on purchases",
-      rateBp: 0,
+      ratePpm: 0,
       kind: "sales_tax",
       appliesTo: "purchases",
       reclaimable: false,
       note:
         "US sales tax paid to a vendor is NOT recoverable. It is booked into the same expense or asset " +
-        "account as the purchase itself. Set rateBp per bill, or leave the tax inside the line amount.",
+        "account as the purchase itself. Set ratePpm per bill, or leave the tax inside the line amount.",
       systemLocked: true,
     },
   ];
@@ -172,7 +172,7 @@ function taxCodes({ subdivision }: { subdivision?: string }): TaxCodeTemplate[] 
     codes.unshift({
       code: `${state}-SALES`,
       name: `${STATE_NAMES[state] ?? state} sales tax`,
-      rateBp: rate,
+      ratePpm: rate,
       kind: "sales_tax",
       appliesTo: "sales",
       reclaimable: false,
@@ -181,7 +181,7 @@ function taxCodes({ subdivision }: { subdivision?: string }): TaxCodeTemplate[] 
       note:
         rate === 0
           ? `${STATE_NAMES[state] ?? state} levies no state sales tax. Local districts may still impose one.`
-          : `State rate only (${(rate / 100).toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}%). ` +
+          : `State rate only (${(rate / 10_000).toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}%). ` +
             "County, city and special-district rates are additive and are not included — create an " +
             "entity-specific tax code with the combined rate for the destination you ship to.",
       systemLocked: false,

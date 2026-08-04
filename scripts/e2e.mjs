@@ -188,19 +188,38 @@ check("US chart has no recoverable input-tax account", !(usAccounts?.data ?? [])
 
 const usTaxCodes = await expectOk("list US tax codes", "GET", `/v1/entities/${US}/tax-codes`);
 const caSales = (usTaxCodes?.data ?? []).find((t) => t.code === "CA-SALES");
-eq("California state rate is 7.25%", caSales?.rate_bp, 725);
+eq("California state rate is 7.25%", caSales?.rate_ppm, 72_500);
 const purchaseTax = (usTaxCodes?.data ?? []).find((t) => t.code === "PURCHASE-TAX");
 eq("US purchase tax is not reclaimable", purchaseTax?.reclaimable, false);
 
 // A real business would use its combined destination rate, not the state one.
+// San Francisco is 8.625% — 862.5 basis points, which is why rates are ppm.
 const combined = await expectOk("add a combined local rate", "POST", `/v1/entities/${US}/tax-codes`, {
   code: "CA-SF-SALES",
   name: "San Francisco combined sales tax",
-  rate_bp: 863,
+  rate_ppm: 86_250,
   kind: "sales_tax",
   applies_to: "sales",
 });
-eq("combined rate stored as 8.63%", combined?.rate_percent, 8.63);
+eq("combined rate is held exactly, not rounded", combined?.rate_ppm, 86_250);
+eq("combined rate reads back as 8.625%", combined?.rate_percent, 8.625);
+check(
+  "a three-decimal rate reports no whole basis-point equivalent",
+  combined?.rate_bp === undefined,
+  combined?.rate_bp,
+);
+
+// Basis points still work for the rates they can express.
+const bpCode = await expectOk("add a rate in basis points", "POST", `/v1/entities/${US}/tax-codes`, {
+  code: "CA-BP-TEST", name: "Two-decimal rate via rate_bp",
+  rate_bp: 810, kind: "sales_tax", applies_to: "sales",
+});
+eq("810 bp is stored as 81000 ppm", bpCode?.rate_ppm, 81_000);
+const bothUnits = await expectError(
+  "rate_bp and rate_ppm together", "invalid_field", "POST", `/v1/entities/${US}/tax-codes`,
+  { code: "CA-BOTH", name: "Both", rate_bp: 810, rate_ppm: 81_000, kind: "sales_tax", applies_to: "sales" },
+);
+eq("refusing both names a field", bothUnits?.field, "rate_ppm");
 
 section("US entity — sales cycle");
 
@@ -224,7 +243,7 @@ const dry = await expectOk(
   },
 );
 eq("dry run reports applied:false", dry?.applied, false);
-eq("dry run computed the tax", dry?.result?.tax_total, 86_300);
+eq("dry run computed the tax", dry?.result?.tax_total, 86_250);
 const afterDry = await api("GET", `/v1/entities/${US}/invoices`);
 eq("dry run wrote nothing", afterDry.body?.data?.length, 0);
 
@@ -240,13 +259,13 @@ const inv1 = await expectOk("raise invoice INV-0001", "POST", `/v1/entities/${US
 });
 eq("invoice numbered automatically", inv1?.number, "INV-0001");
 eq("subtotal", inv1?.subtotal, 1_200_000);
-eq("tax charged only on the taxable line", inv1?.tax_total, 86_300);
-eq("total", inv1?.total, 1_286_300);
+eq("tax charged only on the taxable line", inv1?.tax_total, 86_250);
+eq("total", inv1?.total, 1_286_250);
 assertLedger("invoice posts AR / revenue / sales tax payable", inv1?.journal_entry, {
-  1200: 1_286_300,   // DR receivable, gross
+  1200: 1_286_250,   // DR receivable, gross
   4000: -1_000_000,  // CR product revenue, net
   4100: -200_000,    // CR service revenue, exempt
-  2200: -86_300,     // CR sales tax collected
+  2200: -86_250,     // CR sales tax collected
 });
 
 // Ids that come back out must go back in. An internal document id that escapes
@@ -274,12 +293,12 @@ const draft = await expectOk("create a draft invoice", "POST", `/v1/entities/${U
 });
 eq("status is draft", draft?.status, "draft");
 eq("a draft has no journal entry", draft?.journal_entry, null);
-eq("tax is still computed on a draft", draft?.tax_total, 21_575);
+eq("tax is still computed on a draft", draft?.tax_total, 21_563);
 eq("a draft owes nothing yet", draft?.amount_due, 0);
 
 const tbDraft = await expectOk("trial balance while it is a draft", "GET", `/v1/entities/${US}/reports/trial-balance?as_of=2025-01-31`);
 const arRow = (tbDraft?.rows ?? []).find((r) => r.account_code === "1200");
-eq("a draft is not in receivables", arRow?.balance, 1_286_300); // invoice 1 only
+eq("a draft is not in receivables", arRow?.balance, 1_286_250); // invoice 1 only
 
 const agingDraft = await expectOk("AR aging while it is a draft", "GET", `/v1/entities/${US}/reports/ar-aging?as_of=2025-01-31`);
 check(
@@ -293,18 +312,18 @@ await expectError(
   "POST",
   `/v1/entities/${US}/payments`,
   {
-    direction: "received", date: "2025-01-26", amount: 271_575, account: "1010",
-    allocations: [{ invoice: draft?.id, amount: 271_575 }],
+    direction: "received", date: "2025-01-26", amount: 271_563, account: "1010",
+    allocations: [{ invoice: draft?.id, amount: 271_563 }],
   },
 );
 
 const postedDraft = await expectOk("post the draft", "POST", `/v1/entities/${US}/invoices/${draft?.id}/post`, {});
 eq("it is now open", postedDraft?.status, "open");
-eq("and owes its full total", postedDraft?.amount_due, 271_575);
+eq("and owes its full total", postedDraft?.amount_due, 271_563);
 assertLedger("posting a draft hits the ledger with the same figures", postedDraft?.journal_entry, {
-  1200: 271_575,
+  1200: 271_563,
   4000: -250_000,
-  2200: -21_575,
+  2200: -21_563,
 });
 eq("the entry is dated from the invoice, not from today", postedDraft?.journal_entry?.date, "2025-01-25");
 
@@ -318,16 +337,16 @@ const voided = await expectOk("void it", "POST", `/v1/entities/${US}/invoices/${
 });
 eq("invoice is void", voided?.status, "void");
 assertLedger("voiding posts the mirror image", voided?.reversal_journal_entry, {
-  1200: -271_575,
+  1200: -271_563,
   4000: 250_000,
-  2200: 21_575,
+  2200: 21_563,
 });
 
 // A void must NET to zero, not to the negative of the original. Marking the
 // original's lines void *and* posting a reversal would remove it twice.
 const tbAfterVoid = await expectOk("trial balance after the void", "GET", `/v1/entities/${US}/reports/trial-balance?as_of=2025-12-31`);
 const arAfterVoid = (tbAfterVoid?.rows ?? []).find((r) => r.account_code === "1200")?.balance;
-eq("the void nets to zero rather than double-reversing", arAfterVoid, arBeforeVoid - 271_575);
+eq("the void nets to zero rather than double-reversing", arAfterVoid, arBeforeVoid - 271_563);
 eq("and the books still balance", tbAfterVoid?.totals?.balanced, true);
 
 section("US entity — purchases (non-recoverable sales tax)");
@@ -351,16 +370,16 @@ section("US entity — money");
 const pay1 = await expectOk("receive payment against the invoice", "POST", `/v1/entities/${US}/payments`, {
   direction: "received",
   date: "2025-02-10",
-  amount: 1_286_300,
+  amount: 1_286_250,
   account: "1010",
-  allocations: [{ invoice: "INV-0001", amount: 1_286_300 }],
+  allocations: [{ invoice: "INV-0001", amount: 1_286_250 }],
   method: "ach",
 });
 eq("invoice marked paid", pay1?.settled?.[0]?.status, "paid");
 eq("nothing left outstanding", pay1?.settled?.[0]?.amount_due, 0);
 assertLedger("payment debits bank, credits receivable", pay1?.journal_entry, {
-  1010: 1_286_300,
-  1200: -1_286_300,
+  1010: 1_286_250,
+  1200: -1_286_250,
 });
 
 await expectError(
@@ -400,7 +419,7 @@ const inv2 = await expectOk("raise a second invoice", "POST", `/v1/entities/${US
 const imported = await expectOk("import statement lines", "POST", `/v1/entities/${US}/bank-transactions`, {
   bank_account: bank?.id,
   transactions: [
-    { date: "2025-03-01", amount: 543_150, description: `ACH CREDIT NORTHWIND TRADERS ${inv2?.number}`, external_id: "btx-1" },
+    { date: "2025-03-01", amount: 543_125, description: `ACH CREDIT NORTHWIND TRADERS ${inv2?.number}`, external_id: "btx-1" },
     { date: "2025-03-04", amount: -12_500, description: "MONTHLY SERVICE CHARGE", external_id: "btx-2" },
   ],
 });
@@ -409,7 +428,7 @@ eq("two lines imported", imported?.imported, 2);
 const reimport = await expectOk("re-import the same statement", "POST", `/v1/entities/${US}/bank-transactions`, {
   bank_account: bank?.id,
   transactions: [
-    { date: "2025-03-01", amount: 543_150, description: `ACH CREDIT NORTHWIND TRADERS ${inv2?.number}`, external_id: "btx-1" },
+    { date: "2025-03-01", amount: 543_125, description: `ACH CREDIT NORTHWIND TRADERS ${inv2?.number}`, external_id: "btx-1" },
   ],
 });
 eq("re-import deduplicates rather than double-counting", reimport?.skipped, 1);
@@ -437,6 +456,36 @@ const matched = await expectOk(
   { invoice: inv2?.id },
 );
 eq("second invoice now paid", matched?.settled?.status, "paid");
+
+// A match is the write most likely to be aimed at the wrong document, so it
+// has to be undoable. Re-matching is refused, and the refusal names the way out.
+const reMatch = await expectError(
+  "re-matching a matched line", "conflict", "POST",
+  `/v1/entities/${US}/bank-transactions/${credit?.id}/match`, { invoice: inv1?.id },
+);
+check("the refusal points at unmatch", /unmatch/.test(reMatch?.hint ?? ""), reMatch?.hint);
+
+const undone = await expectOk(
+  "unmatch it", "POST", `/v1/entities/${US}/bank-transactions/${credit?.id}/unmatch`,
+  { reason: "pointed at the wrong invoice" },
+);
+eq("the line is unmatched again", undone?.status, "unmatched");
+eq("the invoice reopened", undone?.reopened?.status, "open");
+eq("the invoice is owed again", undone?.reopened?.amount_due, inv2?.total);
+check("the entry was reversed, not deleted", Boolean(undone?.reversal_journal_entry));
+const afterUndo = await expectOk("read the invoice back", "GET", `/v1/entities/${US}/invoices/${inv2?.id}`);
+eq("invoice shows nothing paid", afterUndo?.amount_paid, 0);
+await expectError(
+  "unmatching twice", "conflict", "POST",
+  `/v1/entities/${US}/bank-transactions/${credit?.id}/unmatch`, {},
+);
+
+// And it can be matched again, which is the whole point.
+const rematched = await expectOk(
+  "match it to the right invoice", "POST",
+  `/v1/entities/${US}/bank-transactions/${credit?.id}/match`, { invoice: inv2?.id },
+);
+eq("second invoice paid again", rematched?.settled?.status, "paid");
 
 const categorized = await expectOk(
   "categorize the bank charge",
@@ -476,7 +525,7 @@ await expectOk(
 const recon = await expectOk("reconcile the account", "POST", `/v1/entities/${US}/reconciliations`, {
   bank_account: bank?.id,
   statement_date: "2025-03-31",
-  statement_balance: 1_286_300 + 543_150 - 12_500 - 300_000,
+  statement_balance: 1_286_250 + 543_125 - 12_500 - 300_000,
 });
 eq("bank reconciles exactly", recon?.status, "balanced");
 
@@ -569,8 +618,8 @@ const usBox = Object.fromEntries((usReturn?.boxes ?? []).map((b) => [b.code, b.a
 eq("gross sales", usBox.gross_sales, 1_700_000);
 eq("exempt sales excluded from taxable", usBox.nontaxable_sales, 200_000);
 eq("taxable sales", usBox.taxable_sales, 1_500_000);
-eq("tax collected = 8.63% of taxable", usBox.tax_collected, 129_450);
-eq("net due matches tax collected", usReturn?.net_payable, 129_450);
+eq("tax collected = 8.625% of taxable", usBox.tax_collected, 129_375);
+eq("net due matches tax collected", usReturn?.net_payable, 129_375);
 
 const filed = await expectOk("file it", "POST", `/v1/entities/${US}/tax/returns/2025-Q1/file`, {
   reference: "CDTFA-2025Q1-88213",
@@ -765,6 +814,38 @@ assertLedger("the remainder lands on the largest line, not on the payable", fxRo
   2000: -41_638, // 436.00 EUR translated once, as a whole
 });
 
+// The statement is in the entity's own currency and the bill is not, which is
+// the ordinary case for a card. Ranking has to translate before it compares —
+// 436.00 EUR and 416.38 CHF are the same debt.
+const chBank = await expectOk("register a CHF bank account", "POST", `/v1/entities/${CH}/bank-accounts`, {
+  name: "PostFinance", account: "role:bank", currency: "CHF", external_id: "ch-bank",
+});
+await expectOk("import the CHF settlement of a EUR bill", "POST", `/v1/entities/${CH}/bank-transactions`, {
+  bank_account: chBank?.id,
+  transactions: [
+    { date: "2025-03-16", amount: -41_638, description: "FOREIGN SAAS LTD", external_id: "ch-btx-fx" },
+  ],
+});
+const chLines = await expectOk("find it", "GET", `/v1/entities/${CH}/bank-transactions?status=unmatched`);
+const fxLine = (chLines?.data ?? []).find((t) => t.external_id === "ch-btx-fx");
+const fxSuggest = await expectOk(
+  "ask what the CHF line settles", "GET",
+  `/v1/entities/${CH}/bank-transactions/${fxLine?.id}/suggest`,
+);
+const top = fxSuggest?.suggestions?.[0];
+eq("the EUR bill is the top suggestion", top?.number, fxRounding?.number);
+check(
+  "the amount matched across currencies",
+  (top?.reasons ?? []).some((r) => /amount matches exactly/.test(r)),
+  top?.reasons,
+);
+eq("and the translation is shown", top?.amount_due_base, 41_638);
+check("confidence reflects the amount match", (top?.confidence ?? 0) >= 60, top?.confidence);
+await expectOk(
+  "settle it", "POST", `/v1/entities/${CH}/bank-transactions/${fxLine?.id}/match`,
+  { bill: fxRounding?.id },
+);
+
 section("Swiss entity — credit note");
 
 const cn = await expectOk("credit part of the first invoice", "POST", `/v1/entities/${CH}/credit-notes`, {
@@ -926,6 +1007,32 @@ const typo = await expectError(
   { custmer: "Northwind Traders LLC", lines: [{ account: "4000", amount: 1000 }] },
 );
 check("it suggests the right field name", /customer/.test(typo?.hint ?? ""), typo?.hint);
+
+// A misspelling one level down used to reach storage and come back as a 500
+// with the table's validator in the message.
+const nestedTypo = await expectError(
+  "a misspelled field inside a nested object",
+  "invalid_field",
+  "PATCH",
+  `/v1/entities/${US}`,
+  { address: { line1: "500 Terry Francois Blvd", zip: "94158" } },
+);
+check("it names the nested field", /zip/.test(nestedTypo?.message ?? ""), nestedTypo?.message);
+check(
+  "it does not leak the storage validator",
+  !/validator|does not match the schema/i.test(JSON.stringify(nestedTypo)),
+  nestedTypo,
+);
+
+const addressed = await expectOk("set an address in snake_case", "PATCH", `/v1/entities/${US}`, {
+  address: { line1: "500 Terry Francois Blvd", city: "San Francisco", region: "CA", postal_code: "94158", country: "US" },
+});
+eq("postal_code round-trips", addressed?.address?.postal_code, "94158");
+check(
+  "and no camelCase key comes back",
+  addressed?.address?.postalCode === undefined,
+  addressed?.address,
+);
 
 const badAccount = await expectError(
   "an account that does not exist",

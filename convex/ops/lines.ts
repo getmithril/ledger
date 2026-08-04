@@ -39,7 +39,7 @@ export type ParsedLine = {
   taxCode?: string;
   taxCodeDoc?: Doc<"taxCodes">;
   taxAmount: number;
-  taxRateBp?: number;
+  taxRatePpm?: number;
   grossAmount: number;
   dimensions?: Record<string, string>;
 };
@@ -111,7 +111,7 @@ export async function parseLines(
       }
     }
 
-    const rateBp = taxCodeDoc?.rateBp ?? 0;
+    const ratePpm = taxCodeDoc?.ratePpm ?? 0;
     let netAmount: number;
     let taxAmount: number;
 
@@ -122,11 +122,11 @@ export async function parseLines(
       taxAmount = assertInteger(num(line, "tax_amount"), `lines[${i}].tax_amount`);
       netAmount = amountIsGross ? amount - taxAmount : amount;
     } else if (amountIsGross) {
-      taxAmount = taxInGross(amount, rateBp);
+      taxAmount = taxInGross(amount, ratePpm);
       netAmount = amount - taxAmount;
     } else {
       netAmount = amount;
-      taxAmount = taxOnNet(amount, rateBp);
+      taxAmount = taxOnNet(amount, ratePpm);
     }
 
     out.push({
@@ -142,7 +142,7 @@ export async function parseLines(
       taxCode: taxCodeDoc?.code,
       taxCodeDoc,
       taxAmount,
-      taxRateBp: taxCodeDoc ? rateBp : undefined,
+      taxRatePpm: taxCodeDoc ? ratePpm : undefined,
       grossAmount: netAmount + taxAmount,
       dimensions: await validateDimensions(ctx, entity._id, optRecord(line, "dimensions"), `lines[${i}].dimensions`),
     });

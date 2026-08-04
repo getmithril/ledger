@@ -6,8 +6,15 @@
 // (cents, Rappen) plus an ISO-4217 code, and the exponent table below is the
 // only place that knows how many minor units a currency has.
 //
-// Tax rates are basis points (1/100th of a percent) for the same reason:
-// Switzerland's 8.1% is 810 bp exactly; 0.081 is not exact in binary.
+// Tax rates are parts per million of the taxable amount, for the same reason:
+// Switzerland's 8.1% is 81000 ppm exactly; 0.081 is not exact in binary.
+//
+// Parts per million rather than basis points because US combined sales tax
+// rates carry three decimal places. San Francisco's rate is 8.625% — 862.5 bp,
+// which is not an integer, so basis points cannot express the rate a Californian
+// entity actually pays. Every quarter- and eighth-percent district rate has the
+// same problem, and those are the norm rather than the exception. One more
+// factor of 100 covers all of them: 8.625% is 86250 ppm exactly.
 
 import { fail } from "./errors";
 
@@ -45,13 +52,20 @@ export function formatMinor(amount: number, currency: string): string {
   return `${neg ? "-" : ""}${whole}${frac} ${currency}`;
 }
 
-export function assertInteger(value: unknown, field: string): number {
+export function assertInteger(
+  value: unknown,
+  field: string,
+  // Not every integer on the wire is money. A rate told to describe itself in
+  // cents explains nothing, so callers that are not amounts say what they are.
+  opts: { message?: string; hint?: string } = {},
+): number {
   if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value)) {
-    fail("invalid_field", `\`${field}\` must be an integer amount in minor units.`, {
+    fail("invalid_field", opts.message ?? `\`${field}\` must be an integer amount in minor units.`, {
       field,
       hint:
+        opts.hint ??
         "Amounts are integers in the currency's smallest unit — 19.99 USD is 1999, " +
-        "10.00 CHF is 1000. Never send decimals.",
+          "10.00 CHF is 1000. Never send decimals.",
     });
   }
   if (!Number.isSafeInteger(value)) {
@@ -68,16 +82,29 @@ export function assertNonNegative(value: unknown, field: string): number {
   return n;
 }
 
-/** Basis points: 810 = 8.10%. */
-export function assertBasisPoints(value: unknown, field: string): number {
-  const n = assertInteger(value, field);
-  if (n < 0 || n > 1_000_000) {
-    fail("invalid_field", `\`${field}\` must be basis points between 0 and 1000000.`, {
+/** Parts per million of the taxable amount: 81000 = 8.1%, 86250 = 8.625%. */
+export function assertRatePpm(value: unknown, field: string): number {
+  const n = assertInteger(value, field, {
+    message: `\`${field}\` must be a whole number of parts per million.`,
+    hint: "Tax rates are parts per million: 8.1% is 81000, 8.625% is 86250, 0% is 0.",
+  });
+  if (n < 0 || n > 100_000_000) {
+    fail("invalid_field", `\`${field}\` must be between 0 and 100000000 parts per million.`, {
       field,
-      hint: "8.1% is 810 basis points. 0% is 0.",
+      hint: "8.1% is 81000 ppm. 0% is 0. The ceiling is 10000%.",
     });
   }
   return n;
+}
+
+/** Basis points are still accepted on the wire; they are exactly 100 ppm each. */
+export function bpToPpm(bp: number): number {
+  return bp * 100;
+}
+
+/** For display only — never round-trip this back in. */
+export function ppmToPercent(ppm: number): number {
+  return ppm / 10_000;
 }
 
 /** Half-up away from zero — the convention every tax authority in scope uses. */
@@ -86,13 +113,13 @@ export function roundHalfUp(value: number): number {
 }
 
 /** Tax on a net amount, exclusive of tax. */
-export function taxOnNet(net: number, rateBp: number): number {
-  return roundHalfUp((net * rateBp) / 10_000);
+export function taxOnNet(net: number, ratePpm: number): number {
+  return roundHalfUp((net * ratePpm) / 1_000_000);
 }
 
 /** Tax contained inside a gross amount, when a price is quoted tax-inclusive. */
-export function taxInGross(gross: number, rateBp: number): number {
-  return roundHalfUp((gross * rateBp) / (10_000 + rateBp));
+export function taxInGross(gross: number, ratePpm: number): number {
+  return roundHalfUp((gross * ratePpm) / (1_000_000 + ratePpm));
 }
 
 /** Convert an amount into the entity's functional currency.

@@ -103,7 +103,7 @@ const accounts: AccountTemplate[] = [
 ];
 
 /** Rates in force since 2024-01-01 (previously 7.7 / 2.5 / 3.7). */
-export const CH_RATES = { normal: 810, reduced: 260, accommodation: 380 } as const;
+export const CH_RATES = { normal: 81_000, reduced: 26_000, accommodation: 38_000 } as const;
 
 function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
   return [
@@ -111,7 +111,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "MWST-81",
       name: "MWST Normalsatz 8.1%",
-      rateBp: CH_RATES.normal,
+      ratePpm: CH_RATES.normal,
       kind: "vat",
       appliesTo: "sales",
       reclaimable: false,
@@ -123,7 +123,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "MWST-26",
       name: "MWST reduzierter Satz 2.6%",
-      rateBp: CH_RATES.reduced,
+      ratePpm: CH_RATES.reduced,
       kind: "vat",
       appliesTo: "sales",
       reclaimable: false,
@@ -135,7 +135,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "MWST-38",
       name: "MWST Beherbergungssatz 3.8%",
-      rateBp: CH_RATES.accommodation,
+      ratePpm: CH_RATES.accommodation,
       kind: "vat",
       appliesTo: "sales",
       reclaimable: false,
@@ -147,7 +147,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "MWST-EXPORT",
       name: "Von der Steuer befreit (Export)",
-      rateBp: 0,
+      ratePpm: 0,
       kind: "zero_rated",
       appliesTo: "sales",
       reclaimable: false,
@@ -158,7 +158,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "MWST-AUSLAND",
       name: "Leistungen im Ausland",
-      rateBp: 0,
+      ratePpm: 0,
       kind: "zero_rated",
       appliesTo: "sales",
       reclaimable: false,
@@ -169,7 +169,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "MWST-AUSGENOMMEN",
       name: "Von der Steuer ausgenommen",
-      rateBp: 0,
+      ratePpm: 0,
       kind: "exempt",
       appliesTo: "sales",
       reclaimable: false,
@@ -182,7 +182,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "VST-81-MAT",
       name: "Vorsteuer 8.1% auf Material und Dienstleistungen",
-      rateBp: CH_RATES.normal,
+      ratePpm: CH_RATES.normal,
       kind: "vat",
       appliesTo: "purchases",
       reclaimable: true,
@@ -194,7 +194,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "VST-26-MAT",
       name: "Vorsteuer 2.6% auf Material und Dienstleistungen",
-      rateBp: CH_RATES.reduced,
+      ratePpm: CH_RATES.reduced,
       kind: "vat",
       appliesTo: "purchases",
       reclaimable: true,
@@ -205,7 +205,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "VST-81-INV",
       name: "Vorsteuer 8.1% auf Investitionen und übrigem Betriebsaufwand",
-      rateBp: CH_RATES.normal,
+      ratePpm: CH_RATES.normal,
       kind: "vat",
       appliesTo: "purchases",
       reclaimable: true,
@@ -217,7 +217,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "MWST-BEZUG",
       name: "Bezugsteuer (Reverse Charge)",
-      rateBp: CH_RATES.normal,
+      ratePpm: CH_RATES.normal,
       kind: "reverse_charge",
       appliesTo: "purchases",
       reclaimable: true,
@@ -232,7 +232,7 @@ function taxCodes(_opts: { subdivision?: string }): TaxCodeTemplate[] {
     {
       code: "MWST-KEINE",
       name: "Ohne MWST / nicht abrechnungsrelevant",
-      rateBp: 0,
+      ratePpm: 0,
       kind: "out_of_scope",
       appliesTo: "both",
       reclaimable: false,

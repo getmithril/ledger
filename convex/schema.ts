@@ -43,7 +43,7 @@ const documentLine = v.object({
   taxCodeId: v.optional(v.id("taxCodes")),
   taxCode: v.optional(v.string()),
   taxAmount: v.number(),
-  taxRateBp: v.optional(v.number()),
+  taxRatePpm: v.optional(v.number()),
   grossAmount: v.number(),
   dimensions: v.optional(v.record(v.string(), v.string())),
 });
@@ -159,7 +159,7 @@ export default defineSchema({
     entityId: v.id("entities"),
     code: v.string(),
     name: v.string(),
-    rateBp: v.number(), // basis points: 810 = 8.1%
+    ratePpm: v.number(), // parts per million: 81000 = 8.1%, 86250 = 8.625%
     kind: v.union(
       v.literal("vat"),
       v.literal("sales_tax"),

@@ -16,14 +16,14 @@ import { fail } from "../lib/errors";
 import { assertDate, daysBetween } from "../lib/dates";
 import { newId } from "../lib/ids";
 import {
-  FX_SCALE, assertInteger, convertMinor, convertMinorInverse, formatMinor, normalizeCurrency,
+  FX_SCALE, assertInteger, convertMinor, convertMinorInverse, formatMinor, normalizeCurrency, taxInGross,
 } from "../lib/money";
 import { arr, asObject, bool, num, optNum, optStr, rejectUnknown, str } from "../lib/request";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
-import { requireRate, settleAcrossCurrencies } from "../model/fx";
+import { findRate, requireRate, settleAcrossCurrencies } from "../model/fx";
 import { pageOf, readLimit } from "../model/paginate";
-import { postEntry, type PostingLine } from "../model/posting";
+import { postEntry, reverseEntry, type PostingLine } from "../model/posting";
 import { requireRole, resolveAccount, resolveParty, resolveTaxCode } from "../model/resolve";
 import { bankAccountOut, bankTransactionOut, journalEntryOut } from "../model/serialize";
 import { loadDoc, refreshDocumentBalance } from "./trade";
@@ -207,15 +207,46 @@ export async function suggestBankMatches(ctx: ReadCtx, input: OpInput) {
     .withIndex("by_entity_status", (q) => q.eq("entityId", entity._id).eq("status", "partially_paid"))
     .collect()) as Doc<"invoices">[];
 
+  // The statement line and the document are frequently in different currencies
+  // — a card settles a EUR bill in USD — and comparing 7140 EUR against 8367
+  // USD finds nothing. Both sides are translated into the entity's functional
+  // currency first, at the document's own rate, which is the rate `match` will
+  // settle it at. If the line's own rate is unknown, no comparison is made
+  // rather than one against a guessed rate.
+  const txRate =
+    tx.currency === entity.functionalCurrency
+      ? FX_SCALE
+      : await findRate(ctx, entity._id, tx.currency, entity.functionalCurrency, tx.date);
+  const targetBase =
+    txRate === null ? null : convertMinor(target, tx.currency, entity.functionalCurrency, txRate);
+
   const candidates = [...open, ...partial].map((doc) => {
     const reasons: string[] = [];
     let score = 0;
-    if (doc.amountDue === target) {
+    const sameCurrency = doc.currency === tx.currency;
+    const dueBase = convertMinor(
+      doc.amountDue,
+      doc.currency,
+      entity.functionalCurrency,
+      doc.fxRate ?? FX_SCALE,
+    );
+    const [due, want] = sameCurrency ? [doc.amountDue, target] : [dueBase, targetBase];
+    const converted = sameCurrency
+      ? ""
+      : ` (${formatMinor(doc.amountDue, doc.currency)} = ${formatMinor(dueBase, entity.functionalCurrency)})`;
+
+    if (want === null) {
+      // No rate on file for the statement line — fall through to the other
+      // signals rather than scoring an amount nobody can translate.
+    } else if (due === want) {
       score += 60;
-      reasons.push("amount matches exactly");
-    } else if (Math.abs(doc.amountDue - target) <= Math.max(100, Math.round(target * 0.01))) {
+      reasons.push(`amount matches exactly${converted}`);
+    } else if (Math.abs(due - want) <= Math.max(100, Math.round(want * 0.01))) {
       score += 30;
-      reasons.push("amount matches within 1%");
+      // A card settles at the issuer's rate on the settlement date, which is
+      // rarely the rate the document was booked at, so a near miss across
+      // currencies is the normal case rather than a weak signal.
+      reasons.push(`amount matches within 1%${converted}`);
     }
     const gap = Math.abs(daysBetween(doc.issueDate, tx.date));
     if (gap <= 45) {
@@ -231,7 +262,7 @@ export async function suggestBankMatches(ctx: ReadCtx, input: OpInput) {
       score += 40;
       reasons.push(`statement text contains the ${kind} number`);
     }
-    return { doc, score, reasons };
+    return { doc, score, reasons, dueBase };
   });
 
   const ranked = candidates
@@ -248,6 +279,11 @@ export async function suggestBankMatches(ctx: ReadCtx, input: OpInput) {
       party: c.doc.partyName,
       amount_due: c.doc.amountDue,
       currency: c.doc.currency,
+      // A caller comparing a USD statement line against a EUR bill needs the
+      // translation the ranking used, not just the document's own figure.
+      ...(c.doc.currency === entity.functionalCurrency
+        ? {}
+        : { amount_due_base: c.dueBase, base_currency: entity.functionalCurrency }),
       confidence: Math.min(100, c.score),
       reasons: c.reasons,
       apply: {
@@ -275,7 +311,7 @@ export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
 
   if (tx.status !== "unmatched") {
     fail("conflict", `This bank line is already ${tx.status}.`, {
-      hint: "Unmatch it first if you need to redo it.",
+      hint: `Unmatch it first if you need to redo it: POST /v1/entities/${entity.publicId}/bank-transactions/${tx.publicId}/unmatch`,
       details: { matched: tx.matchedType ? { type: tx.matchedType, id: tx.matchedId } : undefined },
     });
   }
@@ -439,6 +475,99 @@ export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
   };
 }
 
+/** Put a classified bank line back to `unmatched`.
+ *
+ *  Every other write in this API has an inverse, and this one needs it more
+ *  than most: matching is the judgement an agent is most likely to get wrong,
+ *  `suggest` hands over a ready-made body to apply, and a line pointed at the
+ *  wrong document part-pays it silently. Without this, one bad call stranded
+ *  the line and left the document `partially_paid` with nothing to reverse —
+ *  the only way back was to abandon the entity.
+ *
+ *  Nothing is deleted: the original entry is reversed the way a void is, so
+ *  the mistake and its correction both stay on the record. */
+export async function unmatchBankTransaction(ctx: WriteCtx, input: OpInput) {
+  requireScope(ctx, "write");
+  const entity = await loadEntity(ctx, input.params.entityId);
+  const tx = await loadBankTransaction(ctx, entity._id, input.params.bankTransactionId);
+  const body = asObject(input.body ?? {});
+  rejectUnknown(body, ["reason", "date"], "POST .../bank-transactions/{id}/unmatch");
+
+  if (tx.status === "unmatched") {
+    fail("conflict", "This bank line is already unmatched.", {
+      hint: "Nothing to undo. Match or categorize it to classify it.",
+    });
+  }
+
+  // Reverse the posting first, then unwind what it settled, so a refusal to
+  // post into a closed period stops the whole thing rather than half of it.
+  let reversal = null;
+  let applied = 0;
+  if (tx.journalEntryId) {
+    const je = await ctx.db.get(tx.journalEntryId);
+    if (je && je.status !== "void") {
+      const originalLines = await ctx.db
+        .query("journalLines")
+        .withIndex("by_entry", (q) => q.eq("journalEntryId", je._id))
+        .collect();
+      // How much of the document this line cleared is on the AR/AP leg, in the
+      // document's own currency — the same number `match` allocated.
+      const settleRole = tx.matchedType === "invoice" ? "accounts_receivable" : "accounts_payable";
+      applied = Math.abs(originalLines.find((l) => l.accountRole === settleRole)?.amount ?? 0);
+
+      const r = await reverseEntry(ctx, entity, je.publicId, {
+        date: body.date ? assertDate(body.date, "date") : undefined,
+        memo: `Unmatch bank line ${tx.publicId}${body.reason ? ` — ${body.reason}` : ""}`,
+      });
+      reversal = journalEntryOut(r.entry, r.lines);
+    }
+  }
+
+  let reopened = null;
+  if (tx.matchedType && tx.matchedId && applied > 0) {
+    const kind = tx.matchedType === "invoice" ? ("invoice" as const) : ("bill" as const);
+    const doc = await loadDoc(ctx, entity._id, kind, tx.matchedId);
+    await ctx.db.patch(doc._id, { amountPaid: Math.max(0, doc.amountPaid - applied) });
+    const updated = await refreshDocumentBalance(ctx, kind, doc._id);
+    reopened = {
+      type: kind,
+      id: updated.publicId,
+      number: updated.number,
+      amount_unapplied: applied,
+      amount_due: updated.amountDue,
+      currency: updated.currency,
+      status: updated.status,
+    };
+  }
+
+  await ctx.db.patch(tx._id, {
+    status: "unmatched",
+    matchedType: undefined,
+    matchedId: undefined,
+    journalEntryId: undefined,
+  });
+
+  await audit(ctx, {
+    entityId: entity._id,
+    action: "bank_transaction.unmatch",
+    resourceType: "bank_transaction",
+    resourceId: tx.publicId,
+    summary:
+      `Unmatched ${formatMinor(tx.amount, tx.currency)}` +
+      (reopened ? ` from ${reopened.type} ${reopened.number}` : "") +
+      `${body.reason ? `: ${body.reason}` : "."}`,
+  });
+
+  return {
+    ...bankTransactionOut((await ctx.db.get(tx._id))!),
+    reopened,
+    reversal_journal_entry: reversal,
+    next_step:
+      `GET /v1/entities/${entity.publicId}/bank-transactions/${tx.publicId}/suggest ` +
+      "to pick the right document, or categorize the line into an account.",
+  };
+}
+
 /** Categorize a bank line straight into the ledger — no document involved. */
 export async function categorizeBankTransaction(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "write");
@@ -448,7 +577,10 @@ export async function categorizeBankTransaction(ctx: WriteCtx, input: OpInput) {
   rejectUnknown(body, ["account", "splits", "description", "tax_code", "party", "memo"], "POST .../categorize");
 
   if (tx.status !== "unmatched") {
-    fail("conflict", `This bank line is already ${tx.status}.`);
+    fail("conflict", `This bank line is already ${tx.status}.`, {
+      hint: `Unmatch it first if you need to redo it: POST /v1/entities/${entity.publicId}/bank-transactions/${tx.publicId}/unmatch`,
+      details: { matched: tx.matchedType ? { type: tx.matchedType, id: tx.matchedId } : undefined },
+    });
   }
 
   const bankAccount = (await ctx.db.get(tx.bankAccountId))!;
@@ -514,9 +646,9 @@ export async function categorizeBankTransaction(ctx: WriteCtx, input: OpInput) {
   for (const s of splits) {
     // Money out debits the category; money in credits it.
     const gross = s.amount;
-    const rateBp = s.taxCode?.rateBp ?? 0;
+    const ratePpm = s.taxCode?.ratePpm ?? 0;
     const reclaimable = Boolean(s.taxCode?.reclaimable) && outflow;
-    const taxAmount = rateBp === 0 ? 0 : Math.round((gross * rateBp) / (10_000 + rateBp));
+    const taxAmount = ratePpm === 0 ? 0 : taxInGross(gross, ratePpm);
     const net = gross - taxAmount;
 
     // Tax is inside the bank amount — a statement line is always gross.

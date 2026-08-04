@@ -17,6 +17,57 @@ export function asObject(value: unknown, what = "The request body"): Json {
   return value as Json;
 }
 
+/** The shape an address is stored in. Snake_case on the wire, both ways. */
+export type StoredAddress = {
+  line1?: string;
+  line2?: string;
+  city?: string;
+  region?: string;
+  postalCode?: string;
+  country?: string;
+};
+
+const ADDRESS_FIELDS = ["line1", "line2", "city", "region", "postal_code", "country"] as const;
+
+/** Read a nested address.
+ *
+ *  Nested objects used to be passed to the database untouched, so a misspelled
+ *  key inside one skipped this layer entirely and surfaced as a 500 with the
+ *  storage validator pasted into the message. An object one level down gets the
+ *  same treatment as the top level: named field, did-you-mean, no leak. */
+export function readAddress(value: unknown, field = "address"): StoredAddress | undefined {
+  if (value === null || value === undefined) return undefined;
+  const raw = asObject(value, `\`${field}\``);
+  // `postalCode` was the only spelling that ever worked, so it keeps working.
+  const normalized: Json = { ...raw };
+  if (normalized.postalCode !== undefined && normalized.postal_code === undefined) {
+    normalized.postal_code = normalized.postalCode;
+  }
+  delete normalized.postalCode;
+  rejectUnknown(normalized, ADDRESS_FIELDS, `\`${field}\``);
+
+  const out: StoredAddress = {};
+  for (const key of ["line1", "line2", "city", "region", "country"] as const) {
+    const v = normalized[key];
+    if (v !== undefined) out[key] = strField(v, `${field}.${key}`);
+  }
+  if (normalized.postal_code !== undefined) {
+    out.postalCode = strField(normalized.postal_code, `${field}.postal_code`);
+  }
+  return out;
+}
+
+function strField(v: unknown, field: string): string {
+  if (typeof v !== "string") {
+    fail("invalid_field", `\`${field}\` must be a string.`, { field });
+  }
+  const s = v.trim();
+  if (s.length > 400) {
+    fail("invalid_field", `\`${field}\` must be at most 400 characters.`, { field });
+  }
+  return s;
+}
+
 export function str(body: Json, field: string, opts: { max?: number } = {}): string {
   const v = body[field];
   if (typeof v !== "string" || v.trim() === "") {

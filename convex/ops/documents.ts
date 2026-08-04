@@ -112,7 +112,7 @@ export async function createDocument(ctx: WriteCtx, input: OpInput) {
 
   const created = (await ctx.db.get(id))!;
   return {
-    ...documentOut(created),
+    ...documentOut(created, entity.publicId),
     ...(storageId
       ? {}
       : {
@@ -127,7 +127,7 @@ export async function getDocument(ctx: ReadCtx, input: OpInput) {
   requireScope(ctx, "read");
   const entity = await loadEntity(ctx, input.params.entityId);
   const doc = await loadDocument(ctx, entity._id, input.params.documentId);
-  return documentOut(doc);
+  return documentOut(doc, entity.publicId);
 }
 
 /** Used only by the download route — the HTTP layer needs the raw storage id
@@ -173,7 +173,7 @@ export async function listDocuments(ctx: ReadCtx, input: OpInput) {
   }
   rows.sort((a, b) => b.uploadedAt - a.uploadedAt);
 
-  return pageOf(rows.map(documentOut), readLimit(q), q.cursor, (d) => d.id);
+  return pageOf(rows.map((d) => documentOut(d, entity.publicId)), readLimit(q), q.cursor, (d) => d.id);
 }
 
 export async function updateDocument(ctx: WriteCtx, input: OpInput) {
@@ -209,7 +209,7 @@ export async function updateDocument(ctx: WriteCtx, input: OpInput) {
     resourceId: doc.publicId,
     summary: `Updated document "${doc.name}": ${Object.keys(patch).join(", ")}.`,
   });
-  return documentOut((await ctx.db.get(doc._id))!);
+  return documentOut((await ctx.db.get(doc._id))!, entity.publicId);
 }
 
 export async function deleteDocument(ctx: WriteCtx, input: OpInput) {
@@ -266,6 +266,7 @@ export async function attachDocuments(
   if (refs === undefined || refs === null) return [];
   const list = Array.isArray(refs) ? refs : [refs];
   const out: unknown[] = [];
+  const entityPublicId = (await ctx.db.get(entityId))!.publicId;
 
   for (let i = 0; i < list.length; i++) {
     const ref = list[i];
@@ -277,7 +278,7 @@ export async function attachDocuments(
     }
     const doc = await loadDocument(ctx, entityId, ref, `${field}[${i}]`);
     await ctx.db.patch(doc._id, { linkedType, linkedId });
-    out.push(documentOut((await ctx.db.get(doc._id))!));
+    out.push(documentOut((await ctx.db.get(doc._id))!, entityPublicId));
   }
   return out;
 }
@@ -295,7 +296,8 @@ export async function documentsFor(
       q.eq("entityId", entityId).eq("linkedType", linkedType).eq("linkedId", linkedId),
     )
     .collect();
-  return rows.filter((d) => d.status === "stored").map(documentOut);
+  const entityPublicId = (await ctx.db.get(entityId))!.publicId;
+  return rows.filter((d) => d.status === "stored").map((d) => documentOut(d, entityPublicId));
 }
 
 async function assertLinkTarget(

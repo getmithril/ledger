@@ -128,6 +128,7 @@ export const MUTATION_OPS: Record<string, MutationOp> = {
   createBankAccount: bank.createBankAccount,
   importBankTransactions: bank.importBankTransactions,
   matchBankTransaction: bank.matchBankTransaction,
+  unmatchBankTransaction: bank.unmatchBankTransaction,
   categorizeBankTransaction: bank.categorizeBankTransaction,
   reconcileBankAccount: bank.reconcileBankAccount,
 

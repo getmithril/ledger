@@ -100,8 +100,11 @@ original response instead of booking twice. Most creates also accept an
 `external_id` for the same purpose.
 
 **Nothing is a float.** Amounts are integers in minor units (`123456` is
-1 234.56), tax rates are basis points (`810` is 8.1%), FX rates are integers
-scaled by 1e8. A decimal amount is rejected, not rounded.
+1 234.56), tax rates are parts per million (`81000` is 8.1%), FX rates are
+integers scaled by 1e8. A decimal amount is rejected, not rounded. Rates are
+parts per million rather than basis points because US combined sales tax rates
+carry three decimals — San Francisco's 8.625% is 862.5 bp, which is not an
+integer. `rate_bp` is still accepted for the rates it can express.
 
 **Periods are natural.** `2025-03`, `2025-Q1`, `2025`, `this_month`,
 `last_quarter`, `ytd`, or explicit `from`/`to`.
@@ -109,8 +112,11 @@ scaled by 1e8. A decimal amount is rejected, not rounded.
 **Every write shows its accounting effect.** Creating an invoice returns the
 journal entry it posted, so there is no second call to find out what happened.
 
-**Nothing is deleted.** Voiding posts a reversing entry and leaves the original
-in place, with an audit row naming the key that did it.
+**Nothing is deleted, and nothing is one-way.** Voiding posts a reversing entry
+and leaves the original in place, with an audit row naming the key that did it.
+A bank line matched to the wrong document is put back with `/unmatch`, which
+reverses the settlement and reopens what it paid — the correction is a posting,
+not an erasure.
 
 ## Jurisdictions
 

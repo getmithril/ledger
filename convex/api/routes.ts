@@ -165,7 +165,7 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/tax-codes`, op: "createTaxCode", kind: "mutation", scope: "write",
     group: "Chart of accounts", summary: "Add a tax code — e.g. a combined local sales tax rate.",
-    body: { code: "Short code.", name: "Description.", rate_bp: "Basis points: 8.1% is 810.", kind: "vat|sales_tax|zero_rated|exempt|reverse_charge|out_of_scope.", applies_to: "sales|purchases|both." },
+    body: { code: "Short code.", name: "Description.", rate_ppm: "Parts per million: 8.1% is 81000, 8.625% is 86250.", rate_bp: "Basis points, still accepted where the rate has at most two decimals: 8.1% is 810.", kind: "vat|sales_tax|zero_rated|exempt|reverse_charge|out_of_scope.", applies_to: "sales|purchases|both." },
   },
   {
     method: "PATCH", path: `${E}/tax-codes/:taxCodeRef`, op: "updateTaxCode", kind: "mutation", scope: "write",
@@ -446,6 +446,13 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/bank-transactions/:bankTransactionId/match`, op: "matchBankTransaction", kind: "mutation", scope: "write",
     group: "Bank", summary: "Match a line to an invoice or bill and settle it.",
+    body: { invoice: "Invoice this settles, when money came in.", bill: "Bill this settles, when money went out.", amount: "Part-settlement, in the document's own currency. Defaults to the whole line." },
+  },
+  {
+    method: "POST", path: `${E}/bank-transactions/:bankTransactionId/unmatch`, op: "unmatchBankTransaction", kind: "mutation", scope: "write",
+    group: "Bank",
+    summary: "Undo a match or a categorization: reverses the entry and returns the line to unmatched.",
+    body: { reason: "Why it was wrong — kept on the audit trail.", date: "Date to post the reversal on. Defaults to the original entry's date." },
   },
   {
     method: "POST", path: `${E}/bank-transactions/:bankTransactionId/categorize`, op: "categorizeBankTransaction", kind: "mutation", scope: "write",

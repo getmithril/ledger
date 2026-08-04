@@ -2,8 +2,8 @@
 
 import { fail } from "../lib/errors";
 import { newId } from "../lib/ids";
-import { assertBasisPoints, normalizeCurrency } from "../lib/money";
-import { asObject, bool, enumOf, num, optNum, optStr, rejectUnknown, str } from "../lib/request";
+import { assertInteger, assertRatePpm, bpToPpm, normalizeCurrency, ppmToPercent } from "../lib/money";
+import { asObject, bool, enumOf, num, optNum, optStr, rejectUnknown, str, readAddress } from "../lib/request";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
 import { pageOf, readLimit } from "../model/paginate";
@@ -265,10 +265,33 @@ export async function listTaxCodes(ctx: ReadCtx, input: OpInput) {
 }
 
 const TAX_CODE_FIELDS = [
-  "code", "name", "rate_bp", "kind", "applies_to", "reclaimable",
+  "code", "name", "rate_ppm", "rate_bp", "kind", "applies_to", "reclaimable",
   "output_account_role", "input_account_role", "report_box", "subdivision",
   "note", "is_active",
 ] as const;
+
+/** Rates arrive as `rate_ppm`; `rate_bp` is still accepted and is exactly 100x.
+ *  Sending both is a mistake worth naming rather than silently resolving. */
+function readRatePpm(body: Record<string, unknown>): number {
+  const hasBp = body.rate_bp !== undefined;
+  if (body.rate_ppm !== undefined && hasBp) {
+    fail("invalid_field", "Send either `rate_ppm` or `rate_bp`, not both.", {
+      field: "rate_ppm",
+      hint: "They are the same rate in different units — 8.1% is 81000 ppm or 810 bp.",
+    });
+  }
+  if (hasBp) {
+    return bpToPpm(
+      assertInteger(body.rate_bp, "rate_bp", {
+        message: "`rate_bp` must be a whole number of basis points.",
+        hint:
+          "Basis points cannot hold a rate with three decimals — 8.625% is 862.5 bp. " +
+          "Use `rate_ppm` for those: 8.625% is 86250.",
+      }),
+    );
+  }
+  return assertRatePpm(num(body, "rate_ppm"), "rate_ppm");
+}
 
 export async function createTaxCode(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "write");
@@ -302,7 +325,7 @@ export async function createTaxCode(ctx: WriteCtx, input: OpInput) {
     entityId: entity._id,
     code,
     name: str(body, "name", { max: 200 }),
-    rateBp: assertBasisPoints(num(body, "rate_bp"), "rate_bp"),
+    ratePpm: readRatePpm(body),
     kind,
     appliesTo,
     reclaimable,
@@ -321,7 +344,7 @@ export async function createTaxCode(ctx: WriteCtx, input: OpInput) {
     action: "tax_code.create",
     resourceType: "tax_code",
     resourceId: publicId,
-    summary: `Created tax code ${code} at ${assertBasisPoints(num(body, "rate_bp"), "rate_bp") / 100}%.`,
+    summary: `Created tax code ${code} at ${ppmToPercent(readRatePpm(body))}%.`,
   });
 
   const created = await ctx.db
@@ -348,11 +371,11 @@ export async function updateTaxCode(ctx: WriteCtx, input: OpInput) {
 
   const patch: Record<string, unknown> = {};
   if (body.name !== undefined) patch.name = str(body, "name", { max: 200 });
-  if (body.rate_bp !== undefined) {
+  if (body.rate_ppm !== undefined || body.rate_bp !== undefined) {
     // Changing a rate does not restate anything already posted — historic
     // entries keep the rate they were booked at, which is what a tax audit
     // expects to see.
-    patch.rateBp = assertBasisPoints(num(body, "rate_bp"), "rate_bp");
+    patch.ratePpm = readRatePpm(body);
   }
   if (body.applies_to !== undefined) {
     patch.appliesTo = enumOf(body, "applies_to", ["sales", "purchases", "both"] as const);
@@ -442,7 +465,7 @@ export async function upsertPartyDoc(
     email: optStr(body, "email"),
     phone: optStr(body, "phone"),
     taxId: optStr(body, "tax_id"),
-    address: body.address as never,
+    address: readAddress(body.address),
     currency: body.currency ? normalizeCurrency(body.currency, "currency") : undefined,
     paymentTermsDays: optNum(body, "payment_terms_days"),
     defaultAccountCode: optStr(body, "default_account_code"),
@@ -488,7 +511,7 @@ export async function updateParty(ctx: WriteCtx, input: OpInput) {
   ] as const) {
     if (body[apiField] !== undefined) patch[dbField] = optStr(body, apiField, { max: 4000 });
   }
-  if (body.address !== undefined) patch.address = body.address;
+  if (body.address !== undefined) patch.address = readAddress(body.address);
   if (body.currency !== undefined) {
     patch.currency = body.currency ? normalizeCurrency(body.currency, "currency") : undefined;
   }

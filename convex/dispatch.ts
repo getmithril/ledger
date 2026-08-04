@@ -47,10 +47,25 @@ function raise(envelope: Envelope): never {
 function toEnvelope(e: unknown): never {
   if (e instanceof LedgerError) raise({ kind: "error", error: e.body });
   if (e instanceof ConvexError) throw e;
-  raise({
-    kind: "error",
-    error: { code: "internal", message: e instanceof Error ? e.message : "Unexpected error." },
-  });
+
+  const message = e instanceof Error ? e.message : "Unexpected error.";
+  // A storage-layer rejection names our table and pastes our validator into the
+  // message. That is a bug on our side leaking as if it were the caller's, so
+  // it is logged in full and reported as what it is.
+  if (message.includes("does not match the schema") || message.includes("not in the validator")) {
+    console.error("schema rejection reached the boundary:", message);
+    raise({
+      kind: "error",
+      error: {
+        code: "internal",
+        message: "A value was rejected by storage that should have been caught by validation.",
+        hint:
+          "This is a bug in Ledger, not in the request — please report it. " +
+          "Check the field names against GET /v1/discover in the meantime.",
+      },
+    });
+  }
+  raise({ kind: "error", error: { code: "internal", message } });
 }
 
 export const runQuery = internalQuery({

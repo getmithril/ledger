@@ -8,8 +8,23 @@
 // has to guess the decimal placement.
 
 import type { Doc } from "../_generated/dataModel";
-import { formatMinor } from "../lib/money";
+import { formatMinor, ppmToPercent } from "../lib/money";
+import type { StoredAddress } from "../lib/request";
+
 import { debitCredit } from "./posting";
+
+/** Addresses go out the way they come in: snake_case, like every other field. */
+function addressOut(a: StoredAddress | undefined) {
+  if (!a) return undefined;
+  return {
+    ...(a.line1 === undefined ? {} : { line1: a.line1 }),
+    ...(a.line2 === undefined ? {} : { line2: a.line2 }),
+    ...(a.city === undefined ? {} : { city: a.city }),
+    ...(a.region === undefined ? {} : { region: a.region }),
+    ...(a.postalCode === undefined ? {} : { postal_code: a.postalCode }),
+    ...(a.country === undefined ? {} : { country: a.country }),
+  };
+}
 
 export function entityOut(e: Doc<"entities">) {
   return {
@@ -26,7 +41,7 @@ export function entityOut(e: Doc<"entities">) {
     tax_registered: e.taxRegistered,
     tax_filing_frequency: e.taxFilingFrequency,
     tax_scheme: e.taxScheme,
-    address: e.address,
+    address: addressOut(e.address),
     status: e.status,
     external_id: e.externalId,
     created_at: new Date(e.createdAt).toISOString(),
@@ -58,8 +73,9 @@ export function taxCodeOut(t: Doc<"taxCodes">) {
     object: "tax_code",
     code: t.code,
     name: t.name,
-    rate_bp: t.rateBp,
-    rate_percent: t.rateBp / 100,
+    rate_ppm: t.ratePpm,
+    rate_bp: t.ratePpm % 100 === 0 ? t.ratePpm / 100 : undefined,
+    rate_percent: ppmToPercent(t.ratePpm),
     kind: t.kind,
     applies_to: t.appliesTo,
     reclaimable: t.reclaimable,
@@ -82,7 +98,7 @@ export function partyOut(p: Doc<"parties">) {
     email: p.email,
     phone: p.phone,
     tax_id: p.taxId,
-    address: p.address,
+    address: addressOut(p.address),
     currency: p.currency,
     payment_terms_days: p.paymentTermsDays,
     default_account_code: p.defaultAccountCode,
@@ -148,7 +164,7 @@ function documentLineOut(l: Doc<"invoices">["lines"][number]) {
     unit_amount: l.unitAmount,
     net_amount: l.netAmount,
     tax_code: l.taxCode,
-    tax_rate_bp: l.taxRateBp,
+    tax_rate_ppm: l.taxRatePpm,
     tax_amount: l.taxAmount,
     gross_amount: l.grossAmount,
     dimensions: l.dimensions,
@@ -336,7 +352,7 @@ export function todoOut(t: Doc<"entityTodos">) {
   };
 }
 
-export function documentOut(d: Doc<"documents">) {
+export function documentOut(d: Doc<"documents">, entityPublicId: string) {
   return {
     id: d.publicId,
     object: "document",
@@ -350,7 +366,9 @@ export function documentOut(d: Doc<"documents">) {
     // A document either holds bytes here or points at a file kept elsewhere.
     // The caller needs to know which before deciding whether it can fetch it.
     has_content: Boolean(d.storageId),
-    content_path: d.storageId ? `/v1/entities/{entity}/documents/${d.publicId}/content` : undefined,
+    content_path: d.storageId
+      ? `/v1/entities/${entityPublicId}/documents/${d.publicId}/content`
+      : undefined,
     extraction: d.extraction
       ? {
           status: d.extraction.status,

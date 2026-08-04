@@ -214,7 +214,7 @@ export async function resolveTaxCode(
     details: {
       available: all
         .filter((t) => t.isActive)
-        .map((t) => ({ code: t.code, name: t.name, rate_bp: t.rateBp, applies_to: t.appliesTo })),
+        .map((t) => ({ code: t.code, name: t.name, rate_ppm: t.ratePpm, applies_to: t.appliesTo })),
     },
   });
 }

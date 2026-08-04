@@ -40,20 +40,29 @@ describe("money", () => {
   });
 
   it("computes tax on a net amount", () => {
-    expect(taxOnNet(1_000_000, 810)).toBe(81_000); // 8.1% of 10 000.00
-    expect(taxOnNet(1_000_000, 260)).toBe(26_000);
-    expect(taxOnNet(999, 810)).toBe(81); // 80.919 → 81
+    expect(taxOnNet(1_000_000, 81_000)).toBe(81_000); // 8.1% of 10 000.00
+    expect(taxOnNet(1_000_000, 26_000)).toBe(26_000);
+    expect(taxOnNet(999, 81_000)).toBe(81); // 80.919 → 81
     expect(taxOnNet(1_000_000, 0)).toBe(0);
   });
 
   it("extracts tax from a gross amount", () => {
-    expect(taxInGross(1_081_000, 810)).toBe(81_000);
-    expect(taxInGross(108_100, 810)).toBe(8_100);
+    expect(taxInGross(1_081_000, 81_000)).toBe(81_000);
+    expect(taxInGross(108_100, 81_000)).toBe(8_100);
     // Round-trips: taking tax out of a gross built from a net returns the net.
     for (const net of [1, 7, 99, 12_345, 1_000_000]) {
-      const gross = net + taxOnNet(net, 810);
-      expect(gross - taxInGross(gross, 810)).toBe(net);
+      const gross = net + taxOnNet(net, 81_000);
+      expect(gross - taxInGross(gross, 81_000)).toBe(net);
     }
+  });
+
+  it("holds a rate that basis points would have to round", () => {
+    // 8.625% — San Francisco's combined rate — is 862.5 bp, not an integer.
+    for (const net of [1, 7, 99, 349_900, 1_000_000]) {
+      const gross = net + taxOnNet(net, 86_250);
+      expect(gross - taxInGross(gross, 86_250)).toBe(net);
+    }
+    expect(taxOnNet(349_900, 86_250)).toBe(30_179); // the Apple receipt, to the cent
   });
 
   it("knows which currencies have no minor units", () => {
@@ -198,14 +207,16 @@ describe("jurisdiction packs", () => {
     expect(CH.accounts.some((a) => a.role === "tax_input")).toBe(true);
   });
 
-  it("US state rates are quoted correctly, including the three-decimal ones", () => {
+  it("US state rates are quoted exactly, including the three-decimal ones", () => {
     const rateFor = (state: string) =>
-      US.taxCodes({ subdivision: state }).find((t) => t.code === `${state}-SALES`)?.rateBp;
-    expect(rateFor("CA")).toBe(725);   // 7.25%
-    expect(rateFor("NY")).toBe(400);   // 4%
-    expect(rateFor("MN")).toBe(688);   // 6.875% → 687.5 bp, rounded
-    expect(rateFor("NJ")).toBe(663);   // 6.625%
-    expect(rateFor("OR")).toBe(0);     // no state sales tax
+      US.taxCodes({ subdivision: state }).find((t) => t.code === `${state}-SALES`)?.ratePpm;
+    expect(rateFor("CA")).toBe(72_500);   // 7.25%
+    expect(rateFor("NY")).toBe(40_000);   // 4%
+    expect(rateFor("MN")).toBe(68_750);   // 6.875% exactly — 687.5 bp could not hold it
+    expect(rateFor("NJ")).toBe(66_250);   // 6.625%
+    expect(rateFor("MO")).toBe(42_250);   // 4.225%
+    expect(rateFor("NM")).toBe(48_750);   // 4.875%
+    expect(rateFor("OR")).toBe(0);        // no state sales tax
   });
 
   it("validates a Swiss UID including its check digit", () => {
@@ -230,14 +241,14 @@ describe("jurisdiction packs", () => {
       from: "2025-01-01",
       to: "2025-03-31",
       sales: [
-        { code: "MWST-81", name: "Normalsatz", kind: "vat", rateBp: 810, reclaimable: false, reportBox: "302", net: 1_000_000, tax: 81_000 },
-        { code: "MWST-26", name: "Reduziert", kind: "vat", rateBp: 260, reclaimable: false, reportBox: "312", net: 200_000, tax: 5_200 },
-        { code: "MWST-EXPORT", name: "Export", kind: "zero_rated", rateBp: 0, reclaimable: false, reportBox: "220", net: 500_000, tax: 0 },
-        { code: "MWST-AUSGENOMMEN", name: "Ausgenommen", kind: "exempt", rateBp: 0, reclaimable: false, reportBox: "230", net: 100_000, tax: 0 },
+        { code: "MWST-81", name: "Normalsatz", kind: "vat", ratePpm: 81_000, reclaimable: false, reportBox: "302", net: 1_000_000, tax: 81_000 },
+        { code: "MWST-26", name: "Reduziert", kind: "vat", ratePpm: 26_000, reclaimable: false, reportBox: "312", net: 200_000, tax: 5_200 },
+        { code: "MWST-EXPORT", name: "Export", kind: "zero_rated", ratePpm: 0, reclaimable: false, reportBox: "220", net: 500_000, tax: 0 },
+        { code: "MWST-AUSGENOMMEN", name: "Ausgenommen", kind: "exempt", ratePpm: 0, reclaimable: false, reportBox: "230", net: 100_000, tax: 0 },
       ],
       purchases: [
-        { code: "VST-81-MAT", name: "Vorsteuer Material", kind: "vat", rateBp: 810, reclaimable: true, reportBox: "400", inputAccountRole: "tax_input", net: 300_000, tax: 24_300 },
-        { code: "VST-81-INV", name: "Vorsteuer Invest", kind: "vat", rateBp: 810, reclaimable: true, reportBox: "405", inputAccountRole: "tax_input_capex", net: 100_000, tax: 8_100 },
+        { code: "VST-81-MAT", name: "Vorsteuer Material", kind: "vat", ratePpm: 81_000, reclaimable: true, reportBox: "400", inputAccountRole: "tax_input", net: 300_000, tax: 24_300 },
+        { code: "VST-81-INV", name: "Vorsteuer Invest", kind: "vat", ratePpm: 81_000, reclaimable: true, reportBox: "405", inputAccountRole: "tax_input_capex", net: 100_000, tax: 8_100 },
       ],
       untaxedSalesNet: 0,
     };
@@ -266,8 +277,8 @@ describe("jurisdiction packs", () => {
   it("shows a Swiss refund in box 510 rather than a negative box 500", () => {
     const agg: TaxAggregate = {
       currency: "CHF", from: "2025-01-01", to: "2025-03-31",
-      sales: [{ code: "MWST-81", name: "Normalsatz", kind: "vat", rateBp: 810, reclaimable: false, reportBox: "302", net: 100_000, tax: 8_100 }],
-      purchases: [{ code: "VST-81-MAT", name: "Vorsteuer", kind: "vat", rateBp: 810, reclaimable: true, reportBox: "400", inputAccountRole: "tax_input", net: 500_000, tax: 40_500 }],
+      sales: [{ code: "MWST-81", name: "Normalsatz", kind: "vat", ratePpm: 81_000, reclaimable: false, reportBox: "302", net: 100_000, tax: 8_100 }],
+      purchases: [{ code: "VST-81-MAT", name: "Vorsteuer", kind: "vat", ratePpm: 81_000, reclaimable: true, reportBox: "400", inputAccountRole: "tax_input", net: 500_000, tax: 40_500 }],
       untaxedSalesNet: 0,
     };
     const result = CH.buildTaxReturn(agg, { periodKey: "2025-Q1" });
@@ -284,7 +295,7 @@ describe("jurisdiction packs", () => {
           currency: "CHF", from: "2025-01-01", to: "2025-03-31",
           sales: [],
           purchases: [{
-            code: "MWST-BEZUG", name: "Bezugsteuer", kind: "reverse_charge", rateBp: 810,
+            code: "MWST-BEZUG", name: "Bezugsteuer", kind: "reverse_charge", ratePpm: 81_000,
             reclaimable: true, reportBox: "382", inputAccountRole: role, net: 100_000, tax: 8_100,
           }],
           untaxedSalesNet: 0,
@@ -317,8 +328,8 @@ describe("jurisdiction packs", () => {
     const agg: TaxAggregate = {
       currency: "USD", from: "2025-01-01", to: "2025-03-31",
       sales: [
-        { code: "CA-SALES", name: "California", kind: "sales_tax", rateBp: 725, reclaimable: false, reportBox: "taxable_sales", net: 1_000_000, tax: 72_500 },
-        { code: "NON-TAXABLE", name: "Exempt", kind: "exempt", rateBp: 0, reclaimable: false, reportBox: "nontaxable_sales", net: 200_000, tax: 0 },
+        { code: "CA-SALES", name: "California", kind: "sales_tax", ratePpm: 72_500, reclaimable: false, reportBox: "taxable_sales", net: 1_000_000, tax: 72_500 },
+        { code: "NON-TAXABLE", name: "Exempt", kind: "exempt", ratePpm: 0, reclaimable: false, reportBox: "nontaxable_sales", net: 200_000, tax: 0 },
       ],
       purchases: [],
       untaxedSalesNet: 0,
