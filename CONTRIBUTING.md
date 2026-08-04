@@ -9,7 +9,7 @@ The conventions below exist for that reason.
 You need Node 20+ and a free [Convex](https://convex.dev) account.
 
 ```bash
-git clone https://github.com/OWNER/ledger.git
+git clone https://github.com/getmithril/ledger.git
 cd ledger
 npm install
 npx convex dev          # creates a personal dev deployment, writes .env.local

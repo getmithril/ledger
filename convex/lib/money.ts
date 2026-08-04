@@ -113,6 +113,21 @@ export function convertMinor(
   return roundHalfUp((amount * scaledRate * scaleShift) / FX_SCALE);
 }
 
+/** The inverse of `convertMinor`: how much of `from` an amount already stated
+ *  in `to` is worth, at the same rate. Settling a foreign-currency document
+ *  from a functional-currency bank account needs this direction — the money
+ *  moved in USD, the balance it clears is denominated in PHP. */
+export function convertMinorInverse(
+  amount: number,
+  from: string,
+  to: string,
+  scaledRate: number,
+): number {
+  if (from === to) return amount;
+  const scaleShift = Math.pow(10, minorUnitExponent(to) - minorUnitExponent(from));
+  return roundHalfUp((amount * FX_SCALE) / (scaledRate * scaleShift));
+}
+
 /** Split a total across n lines proportionally to weights, with the rounding
  *  remainder pushed onto the largest weight so the parts always sum to the
  *  total. Used for allocating a payment discount or a document-level charge. */

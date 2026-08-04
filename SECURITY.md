@@ -5,7 +5,7 @@
 **Do not open a public issue.**
 
 Report privately via GitHub's [Report a
-vulnerability](https://github.com/OWNER/ledger/security/advisories/new) button on
+vulnerability](https://github.com/getmithril/ledger/security/advisories/new) button on
 the Security tab, or email **maxmartinezruts@gmail.com**.
 
 Please include the request and response that demonstrate the issue, the

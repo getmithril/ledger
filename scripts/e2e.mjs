@@ -1079,10 +1079,28 @@ const b64Doc = await expectOk("upload as base64 JSON", "POST", `/v1/entities/${U
 });
 eq("same size either way", b64Doc?.size, PDF.length);
 
-await expectError("an upload with no bytes", "invalid_request", "POST", `/v1/entities/${US}/documents/upload`, {
+await expectError("an upload with no content field", "missing_field", "POST", `/v1/entities/${US}/documents/upload`, {
   name: "empty.pdf",
   content_base64: "",
 });
+{
+  const empty = await fetch(`${BASE}/v1/entities/${US}/documents/upload?name=empty.pdf`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/pdf" },
+    body: Buffer.alloc(0),
+  });
+  eq("a zero-byte upload is rejected", (await empty.json())?.error?.code, "invalid_request");
+}
+{
+  const noName = await fetch(`${BASE}/v1/entities/${US}/documents/upload`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/pdf" },
+    body: PDF,
+  });
+  const err = (await noName.json())?.error;
+  eq("an upload with no filename is rejected", err?.code, "missing_field");
+  check("and it says where to put the name", /query string/.test(err?.hint ?? ""), err?.hint);
+}
 
 // 3. attach on create — evidence and entry in one call
 const billWithDoc = await expectOk("record a bill with its PDF attached", "POST", `/v1/entities/${US}/bills`, {

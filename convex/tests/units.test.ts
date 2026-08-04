@@ -9,18 +9,21 @@ import { describe, expect, it } from "vitest";
 import {
   allocateProportionally,
   convertMinor,
+  convertMinorInverse,
   formatMinor,
   minorUnitExponent,
   roundHalfUp,
   taxInGross,
   taxOnNet,
 } from "../lib/money";
+import { settleAcrossCurrencies } from "../model/fx";
 import { addDays, daysBetween, endOfMonth, quarterKey, resolveRange, taxPeriodKey, taxPeriodRange } from "../lib/dates";
 import { LedgerError } from "../lib/errors";
 import { CH } from "../jurisdictions/ch";
 import { US } from "../jurisdictions/us";
 import { getJurisdiction, listJurisdictions } from "../jurisdictions";
 import { matchRoute, allowedMethods, suggestRoutes, ROUTES } from "../api/routes";
+import { matchesDimensions, parseDimensionFilter } from "../model/dimensions";
 import { MUTATION_OPS, QUERY_OPS } from "../api/registry";
 import type { TaxAggregate } from "../jurisdictions/types";
 
@@ -398,5 +401,161 @@ describe("route table and registry agree", () => {
       if (r.kind === "mutation") expect(["write", "admin"]).toContain(r.scope);
       else expect(["read", "admin"]).toContain(r.scope);
     }
+  });
+});
+
+
+describe("dimension filters", () => {
+  it("parses one axis and several", () => {
+    expect(parseDimensionFilter("cost_center:eng")).toEqual({ cost_center: "eng" });
+    expect(parseDimensionFilter("cost_center:eng,project:atlas")).toEqual({
+      cost_center: "eng",
+      project: "atlas",
+    });
+    expect(parseDimensionFilter(undefined)).toBeNull();
+  });
+
+  it("tolerates a colon inside the value", () => {
+    expect(parseDimensionFilter("ref:INV:2025:001")).toEqual({ ref: "INV:2025:001" });
+  });
+
+  it("rejects a filter with no value rather than matching everything", () => {
+    expect(() => parseDimensionFilter("cost_center")).toThrow(LedgerError);
+    expect(() => parseDimensionFilter("cost_center:")).toThrow(LedgerError);
+  });
+
+  it("matches on every axis in the filter, not any", () => {
+    const line = { dimensions: { cost_center: "eng", project: "atlas" } };
+    expect(matchesDimensions(line, null)).toBe(true);
+    expect(matchesDimensions(line, { cost_center: "eng" })).toBe(true);
+    expect(matchesDimensions(line, { cost_center: "eng", project: "atlas" })).toBe(true);
+    expect(matchesDimensions(line, { cost_center: "eng", project: "orion" })).toBe(false);
+    expect(matchesDimensions(line, { cost_center: "sales" })).toBe(false);
+  });
+
+  it("selects untagged lines with __unallocated", () => {
+    const tagged = { dimensions: { cost_center: "eng" } };
+    const untagged = { dimensions: { project: "atlas" } };
+    const bare = {};
+    expect(matchesDimensions(tagged, { cost_center: "__unallocated" })).toBe(false);
+    expect(matchesDimensions(untagged, { cost_center: "__unallocated" })).toBe(true);
+    expect(matchesDimensions(bare, { cost_center: "__unallocated" })).toBe(true);
+  });
+
+  it("treats a line with no dimensions at all as unmatched by a value filter", () => {
+    expect(matchesDimensions({}, { cost_center: "eng" })).toBe(false);
+  });
+});
+
+describe("new routes are wired like the rest", () => {
+  it("binary routes are marked and match", () => {
+    const upload = matchRoute("POST", "/v1/entities/ent_a/documents/upload");
+    expect((upload as { route: { binary?: string } }).route.binary).toBe("upload");
+
+    const download = matchRoute("GET", "/v1/entities/ent_a/documents/doc_b/content");
+    expect((download as { route: { binary?: string } }).route.binary).toBe("download");
+  });
+
+  it("the upload path is not swallowed by the :documentId pattern", () => {
+    // POST /documents/upload and GET /documents/:documentId are the same shape;
+    // the literal segment has to win on the route that declares it.
+    const upload = matchRoute("POST", "/v1/entities/ent_a/documents/upload");
+    expect((upload as { route: { op: string } }).route.op).toBe("createDocument");
+    expect((upload as { params: Record<string, string> }).params.documentId).toBeUndefined();
+
+    const get = matchRoute("GET", "/v1/entities/ent_a/documents/doc_b");
+    expect((get as { route: { op: string } }).route.op).toBe("getDocument");
+  });
+
+  it("dimension routes resolve", () => {
+    expect((matchRoute("GET", "/v1/entities/ent_a/dimensions") as { route: { op: string } }).route.op).toBe(
+      "listDimensions",
+    );
+    const value = matchRoute("PATCH", "/v1/entities/ent_a/dimensions/cost_center/values/eng");
+    expect((value as { params: Record<string, string> }).params).toMatchObject({
+      axisRef: "cost_center",
+      valueRef: "eng",
+    });
+    expect((matchRoute("GET", "/v1/entities/ent_a/reports/dimension-pnl") as { route: { op: string } }).route.op).toBe(
+      "dimensionProfitAndLoss",
+    );
+  });
+
+  it("document deletion is the only DELETE on an entity resource", () => {
+    expect(allowedMethods("/v1/entities/ent_a/documents/doc_b").sort()).toEqual(["DELETE", "GET", "PATCH"]);
+  });
+});
+
+describe("settling a document in another currency", () => {
+  const base = { documentCurrency: "PHP", functionalCurrency: "USD", documentRate: 1_718_000 };
+
+  it("leaves a same-currency settlement exactly as it was", () => {
+    const s = settleAcrossCurrencies({
+      baseAmount: 50_000,
+      amountDue: 120_000,
+      documentCurrency: "USD",
+      functionalCurrency: "USD",
+      documentRate: 100_000_000,
+    });
+    expect(s).toEqual({ applied: 50_000, appliedBase: 50_000 });
+  });
+
+  it("clears a foreign payable in its own currency, not the payer's", () => {
+    // PHP 168,000.00 booked at 0.01718 is USD 2,886.24. Paying that USD figure
+    // has to clear PHP 168,000.00 — not "168,000.00 of something".
+    const s = settleAcrossCurrencies({ ...base, baseAmount: 288_624, amountDue: 16_800_000 });
+    expect(s.applied).toBe(16_800_000);
+    expect(s.appliedBase).toBe(288_624);
+  });
+
+  it("closes a balance whose round-trip is a minor unit short", () => {
+    // PLN 2,952.00 @ 0.2735 is USD 807.37; converting 807.37 back gives
+    // 2,951.99. Without the carrying-value check the bill never reaches paid.
+    const s = settleAcrossCurrencies({
+      baseAmount: 80_737,
+      amountDue: 295_200,
+      documentCurrency: "PLN",
+      functionalCurrency: "USD",
+      documentRate: 27_350_000,
+    });
+    expect(s.applied).toBe(295_200);
+    expect(s.appliedBase).toBe(80_737);
+  });
+
+  it("translates a genuine part payment at the document's rate", () => {
+    const s = settleAcrossCurrencies({ ...base, baseAmount: 144_312, amountDue: 16_800_000 });
+    expect(s.applied).toBe(8_400_000);
+    expect(s.appliedBase).toBe(144_312);
+  });
+
+  it("reads an explicit amount in the document's currency", () => {
+    const s = settleAcrossCurrencies({ ...base, baseAmount: 288_624, amountDue: 16_800_000, explicit: 1_000_000 });
+    expect(s.applied).toBe(1_000_000);
+    expect(s.appliedBase).toBe(17_180);
+  });
+
+  it("exposes the rate difference as the gap between what moved and what cleared", () => {
+    // Same PHP bill, settled once the rate has moved to 0.01705: USD 286,440
+    // leaves the bank, PHP 16,672,000 of the payable goes, and the difference
+    // is the realized loss the caller has to book.
+    const s = settleAcrossCurrencies({ ...base, baseAmount: 286_440, amountDue: 16_800_000 });
+    expect(s.appliedBase).toBe(286_440);
+    expect(s.applied).toBeLessThan(16_800_000);
+  });
+});
+
+describe("inverse conversion", () => {
+  it("round-trips a rate in the direction a bank feed needs", () => {
+    expect(convertMinorInverse(288_624, "PHP", "USD", 1_718_000)).toBe(16_800_000);
+    expect(convertMinorInverse(1234, "USD", "USD", 1)).toBe(1234);
+  });
+
+  it("respects minor-unit exponents in both directions", () => {
+    // JPY 118,800 (zero-decimal) at 0.00643 is USD 763.884, which stores as
+    // 76388 — so converting back lands one yen low. The round trip is lossy by
+    // construction, which is why settlement compares carrying values instead of
+    // trusting this direction to close a balance.
+    expect(convertMinor(118_800, "JPY", "USD", 643_000)).toBe(76_388);
+    expect(convertMinorInverse(76_388, "JPY", "USD", 643_000)).toBe(118_799);
   });
 });

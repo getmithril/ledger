@@ -15,7 +15,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
 import { assertDate, daysBetween, resolveRange } from "../lib/dates";
-import { formatMinor } from "../lib/money";
+import { FX_SCALE, convertMinor, formatMinor } from "../lib/money";
 import { getJurisdiction } from "../jurisdictions";
 import { loadEntity, requireScope, type ReadCtx } from "../model/context";
 import { debitCredit } from "../model/posting";
@@ -60,10 +60,14 @@ export async function trialBalance(ctx: ReadCtx, input: OpInput) {
   requireScope(ctx, "read");
   const entity = await loadEntity(ctx, input.params.entityId);
   const q = input.query;
-  const range = resolveRange(q.period, { today: ctx.today, from: q.from, to: q.to });
+  // A trial balance is as at a date, so `as_of` is the natural way to ask for
+  // one; a period expression is accepted too and means its end date.
+  const asOf = q.as_of
+    ? assertDate(q.as_of, "as_of")
+    : resolveRange(q.period, { today: ctx.today, from: q.from, to: q.to }).to;
 
   // A trial balance is cumulative to the end date, not a period movement.
-  const lines = await postedLines(ctx, entity._id, "0001-01-01", range.to);
+  const lines = await postedLines(ctx, entity._id, "0001-01-01", asOf);
   const accounts = await accountsById(ctx, entity._id);
 
   const byAccount = new Map<Id<"accounts">, number>();
@@ -96,7 +100,7 @@ export async function trialBalance(ctx: ReadCtx, input: OpInput) {
     object: "report",
     report: "trial_balance",
     entity: entity.publicId,
-    as_of: range.to,
+    as_of: asOf,
     currency: entity.functionalCurrency,
     rows,
     totals: {
@@ -411,6 +415,15 @@ export async function aging(ctx: ReadCtx, input: OpInput, kind: "receivable" | "
     const overdueDays = daysBetween(doc.dueDate, asOf);
     const bucket = BUCKETS.find((b) => overdueDays >= b.min && overdueDays <= b.max)!;
     const key = doc.partyId as unknown as string;
+    // Buckets and totals are stated in the functional currency, so a PHP bill
+    // and a PLN bill can be added together at all. The document row keeps its
+    // own amount and currency — that is what the vendor will be paid in.
+    const dueBase = convertMinor(
+      doc.amountDue,
+      doc.currency,
+      entity.functionalCurrency,
+      doc.fxRate ?? FX_SCALE,
+    );
     const entry =
       byParty.get(key) ??
       {
@@ -419,8 +432,8 @@ export async function aging(ctx: ReadCtx, input: OpInput, kind: "receivable" | "
         total: 0,
         documents: [],
       };
-    entry.buckets[bucket.key] += doc.amountDue;
-    entry.total += doc.amountDue;
+    entry.buckets[bucket.key] += dueBase;
+    entry.total += dueBase;
     entry.documents.push({
       id: doc.publicId,
       number: doc.number,
@@ -428,6 +441,9 @@ export async function aging(ctx: ReadCtx, input: OpInput, kind: "receivable" | "
       due_date: doc.dueDate,
       amount_due: doc.amountDue,
       currency: doc.currency,
+      ...(doc.currency === entity.functionalCurrency
+        ? {}
+        : { amount_due_base: dueBase, base_currency: entity.functionalCurrency }),
       days_overdue: Math.max(0, overdueDays),
       bucket: bucket.key,
     });
@@ -560,6 +576,16 @@ export async function cashFlow(ctx: ReadCtx, input: OpInput) {
 
 // ------------------------------------------------------------------ overview
 
+/** Open balances on a set of trade documents, in the functional currency. */
+function outstandingBase(docs: Doc<"invoices">[] | Doc<"bills">[], functionalCurrency: string): number {
+  return (docs as Doc<"invoices">[])
+    .filter((d) => d.status !== "void")
+    .reduce(
+      (a, d) => a + convertMinor(d.amountDue, d.currency, functionalCurrency, d.fxRate ?? FX_SCALE),
+      0,
+    );
+}
+
 /** The one call a session makes first: where do the books stand? */
 export async function overview(ctx: ReadCtx, input: OpInput) {
   requireScope(ctx, "read");
@@ -633,8 +659,10 @@ export async function overview(ctx: ReadCtx, input: OpInput) {
     as_of: ctx.today,
     cash_balance: cash,
     cash_balance_formatted: formatMinor(cash, entity.functionalCurrency),
-    accounts_receivable: invoices.filter((i) => i.status !== "void").reduce((a, i) => a + i.amountDue, 0),
-    accounts_payable: bills.filter((b) => b.status !== "void").reduce((a, b) => a + b.amountDue, 0),
+    // Both are stated in `currency` above, so a foreign-currency document has to
+    // be translated at its own rate before being added to anything.
+    accounts_receivable: outstandingBase(invoices, entity.functionalCurrency),
+    accounts_payable: outstandingBase(bills, entity.functionalCurrency),
     this_month: {
       period: thisMonth.label,
       revenue,

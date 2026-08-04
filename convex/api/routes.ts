@@ -421,6 +421,10 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/reports/trial-balance`, op: "trialBalance", kind: "query", scope: "read",
     group: "Reports", summary: "Trial balance as at a date. Proves the ledger balances.",
+    params: {
+      as_of: "YYYY-MM-DD. Defaults to the end of `period`, or today.",
+      period: 'Period expression, e.g. "2025-Q1" — its end date is used.',
+    },
   },
   {
     method: "GET", path: `${E}/reports/income-statement`, op: "incomeStatement", kind: "query", scope: "read",

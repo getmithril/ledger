@@ -15,12 +15,15 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
 import { assertDate, daysBetween } from "../lib/dates";
 import { newId } from "../lib/ids";
-import { assertInteger, formatMinor, normalizeCurrency } from "../lib/money";
+import {
+  FX_SCALE, assertInteger, convertMinor, convertMinorInverse, formatMinor, normalizeCurrency,
+} from "../lib/money";
 import { arr, asObject, bool, num, optNum, optStr, rejectUnknown, str } from "../lib/request";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
+import { requireRate, settleAcrossCurrencies } from "../model/fx";
 import { pageOf, readLimit } from "../model/paginate";
-import { postEntry } from "../model/posting";
+import { postEntry, type PostingLine } from "../model/posting";
 import { requireRole, resolveAccount, resolveParty, resolveTaxCode } from "../model/resolve";
 import { bankAccountOut, bankTransactionOut, journalEntryOut } from "../model/serialize";
 import { loadDoc, refreshDocumentBalance } from "./trade";
@@ -294,16 +297,49 @@ export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
     fail("document_not_open", `${kind} ${doc.number} is ${doc.status}.`, { field: kind });
   }
 
-  const amount = body.amount !== undefined ? assertInteger(num(body, "amount"), "amount") : Math.abs(tx.amount);
-  if (amount > doc.amountDue) {
-    fail("overallocated", `${kind} ${doc.number} only has ${doc.amountDue} outstanding.`, {
+  const bankAccount = (await ctx.db.get(tx.bankAccountId))!;
+  const glAccount = (await ctx.db.get(bankAccount.accountId))!;
+
+  // Three currencies can be in play: the statement line's, the document's, and
+  // the entity's own. Translate everything into the functional currency first,
+  // then work out how much of the document that clears at the document's rate.
+  const txRate = await requireRate(
+    ctx,
+    entity._id,
+    entity.publicId,
+    tx.currency,
+    entity.functionalCurrency,
+    tx.date,
+  );
+  const documentRate = doc.fxRate ?? FX_SCALE;
+  const explicit = body.amount !== undefined ? assertInteger(num(body, "amount"), "amount") : undefined;
+  const movedBase = convertMinor(Math.abs(tx.amount), tx.currency, entity.functionalCurrency, txRate);
+
+  const { applied, appliedBase } = settleAcrossCurrencies({
+    baseAmount: movedBase,
+    amountDue: doc.amountDue,
+    documentCurrency: doc.currency,
+    functionalCurrency: entity.functionalCurrency,
+    documentRate,
+    explicit,
+  });
+
+  if (applied > doc.amountDue) {
+    fail("overallocated", `${kind} ${doc.number} only has ${formatMinor(doc.amountDue, doc.currency)} outstanding.`, {
       field: "amount",
-      details: { amount_due: doc.amountDue, requested: amount },
+      hint:
+        doc.currency === entity.functionalCurrency
+          ? undefined
+          : `\`amount\` is read in the ${kind}'s own currency (${doc.currency}), not the statement's.`,
+      details: { amount_due: doc.amountDue, currency: doc.currency, requested: applied },
     });
   }
 
-  const bankAccount = (await ctx.db.get(tx.bankAccountId))!;
-  const glAccount = (await ctx.db.get(bankAccount.accountId))!;
+  // An explicit amount says what to clear, so the money booked is that amount at
+  // the document's rate; otherwise the whole statement line is booked.
+  const settledBase = explicit === undefined ? movedBase : appliedBase;
+  const amountTx = convertMinorInverse(settledBase, tx.currency, entity.functionalCurrency, txRate);
+
   const counter = await requireRole(
     ctx,
     entity._id,
@@ -311,35 +347,63 @@ export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
     "settle a matched bank line",
   );
 
+  const postings: PostingLine[] = [
+    {
+      accountId: glAccount._id,
+      accountCode: glAccount.code,
+      accountRole: glAccount.role,
+      description: tx.description,
+      amount: tx.amount > 0 ? amountTx : -amountTx,
+      baseAmount: tx.amount > 0 ? settledBase : -settledBase,
+      currency: tx.currency,
+      fxRate: txRate,
+      partyId: doc.partyId,
+    },
+    {
+      accountId: counter._id,
+      accountCode: counter.code,
+      accountRole: counter.role,
+      description: `${doc.partyName} — ${doc.number}`,
+      amount: tx.amount > 0 ? -applied : applied,
+      baseAmount: tx.amount > 0 ? -appliedBase : appliedBase,
+      currency: doc.currency,
+      fxRate: documentRate,
+      partyId: doc.partyId,
+    },
+  ];
+
+  // What the bank moved and what the document was carried at can differ once the
+  // rate has moved between issue and settlement. That difference is a realized
+  // exchange gain or loss, and it is the only thing that lets the payable close.
+  const residual = -postings.reduce((a, l) => a + (l.baseAmount ?? 0), 0);
+  if (residual !== 0) {
+    const fxAccount = await requireRole(
+      ctx,
+      entity._id,
+      residual > 0 ? "fx_loss" : "fx_gain",
+      `book the exchange difference on settling ${kind} ${doc.number}`,
+    );
+    postings.push({
+      accountId: fxAccount._id,
+      accountCode: fxAccount.code,
+      accountRole: fxAccount.role,
+      description: `Exchange difference — ${doc.number} (${doc.currency}/${entity.functionalCurrency})`,
+      amount: residual,
+      currency: entity.functionalCurrency,
+      partyId: doc.partyId,
+    });
+  }
+
   const { entry, lines } = await postEntry(ctx, {
     entity,
     date: tx.date,
     memo: `Bank: ${tx.description} → ${kind} ${doc.number}`,
     sourceType: "bank_match",
     sourceId: tx.publicId,
-    lines: [
-      {
-        accountId: glAccount._id,
-        accountCode: glAccount.code,
-        accountRole: glAccount.role,
-        description: tx.description,
-        amount: tx.amount > 0 ? amount : -amount,
-        currency: tx.currency,
-        partyId: doc.partyId,
-      },
-      {
-        accountId: counter._id,
-        accountCode: counter.code,
-        accountRole: counter.role,
-        description: `${doc.partyName} — ${doc.number}`,
-        amount: tx.amount > 0 ? -amount : amount,
-        currency: tx.currency,
-        partyId: doc.partyId,
-      },
-    ],
+    lines: postings,
   });
 
-  await ctx.db.patch(doc._id, { amountPaid: doc.amountPaid + amount });
+  await ctx.db.patch(doc._id, { amountPaid: doc.amountPaid + applied });
   const updated = await refreshDocumentBalance(ctx, kind, doc._id);
 
   await ctx.db.patch(tx._id, {
@@ -363,7 +427,11 @@ export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
       type: kind,
       id: updated.publicId,
       number: updated.number,
-      amount_applied: amount,
+      amount_applied: applied,
+      currency: updated.currency,
+      ...(updated.currency === entity.functionalCurrency
+        ? {}
+        : { amount_applied_base: appliedBase, base_currency: entity.functionalCurrency }),
       amount_due: updated.amountDue,
       status: updated.status,
     },

@@ -9,7 +9,7 @@ that reads the error message instead of the docs site.
 Runs on [Convex](https://convex.dev). Apache-2.0 — run it yourself, or use the
 hosted deployment in the EU (`eu-west-1`, Ireland).
 
-[![CI](https://github.com/OWNER/ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/ledger/actions/workflows/ci.yml)
+[![CI](https://github.com/getmithril/ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/getmithril/ledger/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 ## Run it yourself
@@ -18,7 +18,7 @@ You need Node 20+ and a free Convex account. Nothing else — no database to
 provision, no container to run.
 
 ```bash
-git clone https://github.com/OWNER/ledger.git
+git clone https://github.com/getmithril/ledger.git
 cd ledger
 npm install
 npx convex dev            # provisions a deployment, writes .env.local
@@ -164,19 +164,79 @@ Every prior version is kept.
 `GET /v1/entities/{entity}/overview` — where the books stand, what needs
 attention, and the carry-over summary. The cheapest first call of a session.
 
+## Dimensions
+
+Cost centres, projects, departments — whatever the business steers by. Register
+an axis and its values once, then tag journal lines with `{"cost_center":"eng"}`.
+
+```bash
+curl -X POST $LEDGER/v1/entities/$E/dimensions -H "Authorization: Bearer $KEY" \
+  -d '{"key":"cost_center","name":"Cost centre",
+       "values":[{"code":"eng","name":"Engineering","owner":"Dana"}]}'
+```
+
+Values are **closed by default**, and that is the whole point. Free-text tags
+turn one typo into a fourth cost centre that splits the numbers and that no
+report can distinguish from a real one; here `"enginering"` is rejected with the
+valid values listed. An axis whose values genuinely are open-ended can opt out
+with `allow_ad_hoc_values`, but that is decided once per axis, not per line.
+
+Slice any report with `?dimension=cost_center:eng`, and find what nobody tagged
+with `?dimension=cost_center:__unallocated`.
+
+`GET /reports/dimension-pnl?axis=cost_center` gives a P&L with a column per
+value **plus an Unallocated column**, so the columns always sum to the entity
+result. A dimensional report that silently drops untagged lines looks tidier and
+is a lie — the untagged lines are exactly the ones someone needs to go and fix.
+`GET /dimensions` reports coverage per axis for the same reason.
+
+## Evidence
+
+Upload the actual PDF, two ways — raw bytes for anything speaking HTTP, base64
+for a tool-calling agent that cannot set a binary body:
+
+```bash
+curl -X POST "$LEDGER/v1/entities/$E/documents/upload?name=bill.pdf&linked_type=bill&linked_id=bill_x" \
+  -H "Authorization: Bearer $KEY" -H 'Content-Type: application/pdf' --data-binary @bill.pdf
+```
+
+Or attach in the same call that books the transaction, which is the point —
+a second call to link them is a call that gets skipped:
+
+```json
+POST /v1/entities/{entity}/bills
+{ "vendor": "…", "lines": [...], "documents": ["doc_9f3a…"] }
+```
+
+`GET /documents/{id}/content` streams it back. Deletion is soft by default: the
+file and the audit trail are kept, because evidence is the last thing that
+should vanish to a confused retry loop. `?purge=true` (admin scope) destroys the
+bytes and still leaves the metadata row and the audit entry.
+
+A document can also be a pointer — name plus `external_id`, no bytes — when the
+file lives somewhere else. `has_content` tells the two apart.
+
+**Extraction is deliberately not here.** Ledger stores and serves the file; it
+does not read it. The agent already reads a weird invoice layout better than a
+fixed pipeline would, and an engine that quietly guesses a vendor and an amount
+writes wrong books convincingly. The `extraction` column on the schema is the
+seam for a tool that does this later; nothing in the ledger fills it.
+
 ## Testing
 
-`npm test` — 37 unit tests over the arithmetic and the jurisdiction packs:
-rounding conventions, tax extraction round-trips, period parsing across year
-boundaries, UID check digits, MWST box layout, route matching, and a check that
+`npm test` — 55 unit tests over the arithmetic and the jurisdiction packs, and
+no deployment needed: rounding conventions, tax extraction round-trips, period
+parsing across year boundaries, UID check digits, MWST box layout, dimension
+filter semantics, cross-currency settlement, route matching, and a check that
 the route table and the op registry cannot drift apart.
 
-`npm run e2e` — 197 assertions against a live deployment, running a complete US
+`npm run e2e` — 304 assertions against a live deployment, running a complete US
 cycle and a complete Swiss cycle. It asserts on **the journal entries produced**,
 not on the documents that produced them: that a Swiss bill debits recoverable
 input tax to 1170 while the equivalent US bill capitalizes it into cost of
 goods sold is checked line by line, as is the fact that both trial balances
-still net to zero afterwards.
+still net to zero afterwards. It also uploads a real PDF and compares the bytes
+that come back, and checks that a dimensional P&L sums to the plain one.
 
 ## Layout
 
@@ -199,8 +259,12 @@ scripts/e2e.mjs        live end-to-end suite
 - **MCP server.** The route table already carries the summaries, parameters and
   hints an MCP tool list needs, so it will be generated from `/v1/discover`
   rather than written a second time.
-- **Binary attachments.** `POST /documents` records evidence metadata and its
-  link to a transaction; the file bytes are not stored.
+- **Document extraction.** Storing and serving files is done; reading them is
+  the caller's job by design (see Evidence above).
+- **Bank connections.** Statement lines are imported by the caller; there is no
+  bank or Stripe connector, and no sync to trigger.
+- **Recurring invoices, invoice delivery, payment reminders.** A raised invoice
+  is posted, not sent.
 - **Inventory, payroll, fixed-asset schedules.** The accounts and roles exist;
   the automation does not.
 - **FX revaluation at period end.** Rates are applied at transaction date;

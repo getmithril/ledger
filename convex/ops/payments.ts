@@ -16,7 +16,9 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
 import { assertDate } from "../lib/dates";
 import { newId } from "../lib/ids";
-import { assertNonNegative, formatMinor, normalizeCurrency } from "../lib/money";
+import {
+  FX_SCALE, assertNonNegative, convertMinor, convertMinorInverse, formatMinor, normalizeCurrency,
+} from "../lib/money";
 import { arr, asObject, enumOf, num, optStr, rejectUnknown, str } from "../lib/request";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
@@ -88,7 +90,8 @@ export async function createPayment(ctx: WriteCtx, input: OpInput) {
 
   // --- work out what this payment settles
   const docKind = isReceipt ? ("invoice" as const) : ("bill" as const);
-  let allocations = await readAllocations(ctx, entity._id, body, docKind, amount);
+  const amountBase = convertMinor(amount, currency, entity.functionalCurrency, fxRate);
+  let allocations = await readAllocations(ctx, entity, body, docKind, amountBase);
 
   const autoApply = optStr(body, "auto_apply");
   if (autoApply) {
@@ -107,22 +110,30 @@ export async function createPayment(ctx: WriteCtx, input: OpInput) {
         field: "auto_apply",
       });
     }
-    allocations = await autoAllocate(ctx, entity._id, party._id, docKind, amount, currency);
+    allocations = await autoAllocate(ctx, entity, party._id, docKind, amount, currency);
   }
 
-  const allocatedTotal = allocations.reduce((a, x) => a + x.amount, 0);
-  if (allocatedTotal > amount) {
+  const allocatedBase = allocations.reduce((a, x) => a + x.baseAmount, 0);
+  if (allocatedBase > amountBase) {
     fail("overallocated", "The allocations add up to more than the payment.", {
       field: "allocations",
-      hint: `Payment is ${formatMinor(amount, currency)}, allocations total ${formatMinor(allocatedTotal, currency)}.`,
-      details: { payment_amount: amount, allocated: allocatedTotal },
+      hint:
+        `Payment is ${formatMinor(amountBase, entity.functionalCurrency)}, allocations total ` +
+        `${formatMinor(allocatedBase, entity.functionalCurrency)}.`,
+      details: { payment_amount: amountBase, allocated: allocatedBase, currency: entity.functionalCurrency },
     });
   }
+  // Whatever the allocations did not clear stays as a credit on the party, in
+  // the currency the money actually arrived in.
+  const unappliedBase = amountBase - allocatedBase;
+  const unappliedAmount = convertMinorInverse(unappliedBase, currency, entity.functionalCurrency, fxRate);
 
   // --- post it
   const counterRole = isReceipt ? "accounts_receivable" : "accounts_payable";
   const counter = await requireRole(ctx, entity._id, counterRole, `settle a ${direction} payment`);
 
+  // One receivable/payable line per document, each at that document's own rate,
+  // so a foreign-currency balance is relieved at the value it was booked at.
   const postings: PostingLine[] = [
     {
       accountId: cashAccount._id,
@@ -130,21 +141,36 @@ export async function createPayment(ctx: WriteCtx, input: OpInput) {
       accountRole: cashAccount.role,
       description: `Payment ${direction}${party ? ` — ${party.name}` : ""}`,
       amount: isReceipt ? amount : -amount,
+      baseAmount: isReceipt ? amountBase : -amountBase,
       currency,
       fxRate,
       partyId: party?._id,
     },
-    {
+    ...allocations.map((a) => ({
       accountId: counter._id,
       accountCode: counter.code,
       accountRole: counter.role,
-      description: party ? party.name : undefined,
-      amount: isReceipt ? -amount : amount,
+      description: `${a.partyName} — ${a.number}`,
+      amount: isReceipt ? -a.amount : a.amount,
+      baseAmount: isReceipt ? -a.baseAmount : a.baseAmount,
+      currency: a.currency,
+      fxRate: a.fxRate,
+      partyId: a.partyId,
+    })),
+  ];
+  if (unappliedBase !== 0) {
+    postings.push({
+      accountId: counter._id,
+      accountCode: counter.code,
+      accountRole: counter.role,
+      description: `${party ? party.name : "Unapplied"} — on account`,
+      amount: isReceipt ? -unappliedAmount : unappliedAmount,
+      baseAmount: isReceipt ? -unappliedBase : unappliedBase,
       currency,
       fxRate,
       partyId: party?._id,
-    },
-  ];
+    });
+  }
 
   const { entry, lines } = await postEntry(ctx, {
     entity,
@@ -173,7 +199,7 @@ export async function createPayment(ctx: WriteCtx, input: OpInput) {
       documentId: a.documentPublicId,
       amount: a.amount,
     })),
-    unappliedAmount: amount - allocatedTotal,
+    unappliedAmount,
     method: optStr(body, "method"),
     reference: optStr(body, "reference"),
     memo: optStr(body, "memo", { max: 4000 }),
@@ -194,6 +220,10 @@ export async function createPayment(ctx: WriteCtx, input: OpInput) {
       id: updated.publicId,
       number: updated.number,
       amount_applied: a.amount,
+      currency: updated.currency,
+      ...(updated.currency === entity.functionalCurrency
+        ? {}
+        : { amount_applied_base: a.baseAmount, base_currency: entity.functionalCurrency }),
       amount_due: updated.amountDue,
       status: updated.status,
     });
@@ -226,14 +256,27 @@ export async function createPayment(ctx: WriteCtx, input: OpInput) {
   };
 }
 
-type ResolvedAllocation = { documentId: Id<"invoices"> | Id<"bills">; documentPublicId: string; amount: number };
+type ResolvedAllocation = {
+  documentId: Id<"invoices"> | Id<"bills">;
+  documentPublicId: string;
+  partyId: Id<"parties">;
+  partyName: string;
+  number: string;
+  /** In the document's own currency. */
+  amount: number;
+  currency: string;
+  /** Document currency → functional, scaled. */
+  fxRate: number;
+  /** `amount` in the functional currency, at the document's rate. */
+  baseAmount: number;
+};
 
 async function readAllocations(
   ctx: ReadCtx,
-  entityId: Id<"entities">,
+  entity: Doc<"entities">,
   body: Record<string, unknown>,
   kind: "invoice" | "bill",
-  paymentAmount: number,
+  paymentBase: number,
 ): Promise<ResolvedAllocation[]> {
   if (body.allocations === undefined) return [];
   const raw = arr(body, "allocations", { max: 200 });
@@ -249,37 +292,64 @@ async function readAllocations(
         hint: `Give the ${kind} id or its document number.`,
       });
     }
-    const doc = await loadDoc(ctx, entityId, kind, ref);
+    const doc = await loadDoc(ctx, entity._id, kind, ref);
     if (doc.status === "void" || doc.status === "draft") {
       fail("document_not_open", `${kind} ${doc.number} is ${doc.status} and cannot take a payment.`, {
         field: `allocations[${i}].${kind}`,
         hint: doc.status === "draft" ? `Post it first: POST .../${kind}s/${doc.publicId}/post.` : undefined,
       });
     }
+    // An allocation is always stated in the document's own currency — what is
+    // being cleared is a balance on that document, not a slice of the payment.
     const amount = assertNonNegative(num(a, "amount"), `allocations[${i}].amount`);
     if (amount > doc.amountDue) {
-      fail("overallocated", `Allocating ${amount} to ${kind} ${doc.number}, which only has ${doc.amountDue} outstanding.`, {
-        field: `allocations[${i}].amount`,
-        hint: "Reduce the allocation, or leave the excess unapplied by omitting it.",
-        details: { amount_due: doc.amountDue, requested: amount },
-      });
+      fail(
+        "overallocated",
+        `Allocating ${formatMinor(amount, doc.currency)} to ${kind} ${doc.number}, ` +
+          `which only has ${formatMinor(doc.amountDue, doc.currency)} outstanding.`,
+        {
+          field: `allocations[${i}].amount`,
+          hint:
+            doc.currency === entity.functionalCurrency
+              ? "Reduce the allocation, or leave the excess unapplied by omitting it."
+              : `Allocations are read in the ${kind}'s own currency (${doc.currency}).`,
+          details: { amount_due: doc.amountDue, currency: doc.currency, requested: amount },
+        },
+      );
     }
-    out.push({ documentId: doc._id, documentPublicId: doc.publicId, amount });
+    const fxRate = doc.fxRate ?? FX_SCALE;
+    out.push({
+      documentId: doc._id,
+      documentPublicId: doc.publicId,
+      partyId: doc.partyId,
+      partyName: doc.partyName,
+      number: doc.number,
+      amount,
+      currency: doc.currency,
+      fxRate,
+      baseAmount: convertMinor(amount, doc.currency, entity.functionalCurrency, fxRate),
+    });
   }
 
-  const total = out.reduce((a, x) => a + x.amount, 0);
-  if (total > paymentAmount) {
+  // Compared in the functional currency, because the allocations need not all be
+  // in the same currency as each other, let alone as the payment.
+  const total = out.reduce((a, x) => a + x.baseAmount, 0);
+  if (total > paymentBase) {
     fail("overallocated", "Allocations exceed the payment amount.", {
       field: "allocations",
-      details: { payment_amount: paymentAmount, allocated: total },
+      hint: `Compared in ${entity.functionalCurrency}, the payment's functional currency.`,
+      details: { payment_amount: paymentBase, allocated: total, currency: entity.functionalCurrency },
     });
   }
   return out;
 }
 
+/** Oldest-first allocation. Deliberately restricted to documents in the
+ *  payment's own currency: guessing how much of a PHP bill a USD payment was
+ *  meant to clear is a judgement the caller has to make, not one to infer. */
 async function autoAllocate(
   ctx: ReadCtx,
-  entityId: Id<"entities">,
+  entity: Doc<"entities">,
   partyId: Id<"parties">,
   kind: "invoice" | "bill",
   amount: number,
@@ -288,7 +358,7 @@ async function autoAllocate(
   const table = kind === "invoice" ? ("invoices" as const) : ("bills" as const);
   const rows = (await ctx.db
     .query(table)
-    .withIndex("by_entity_party", (q) => q.eq("entityId", entityId).eq("partyId", partyId))
+    .withIndex("by_entity_party", (q) => q.eq("entityId", entity._id).eq("partyId", partyId))
     .collect()) as Doc<"invoices">[];
 
   const open = rows
@@ -300,7 +370,18 @@ async function autoAllocate(
   for (const doc of open) {
     if (left <= 0) break;
     const take = Math.min(left, doc.amountDue);
-    out.push({ documentId: doc._id, documentPublicId: doc.publicId, amount: take });
+    const fxRate = doc.fxRate ?? FX_SCALE;
+    out.push({
+      documentId: doc._id,
+      documentPublicId: doc.publicId,
+      partyId: doc.partyId,
+      partyName: doc.partyName,
+      number: doc.number,
+      amount: take,
+      currency: doc.currency,
+      fxRate,
+      baseAmount: convertMinor(take, doc.currency, entity.functionalCurrency, fxRate),
+    });
     left -= take;
   }
   return out;

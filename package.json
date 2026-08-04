@@ -6,13 +6,13 @@
   "description": "Ledger — an agent-native bookkeeping API. QuickBooks for agents.",
   "license": "Apache-2.0",
   "author": "Max Martinez Ruts",
-  "homepage": "https://github.com/OWNER/ledger#readme",
+  "homepage": "https://github.com/getmithril/ledger#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OWNER/ledger.git"
+    "url": "git+https://github.com/getmithril/ledger.git"
   },
   "bugs": {
-    "url": "https://github.com/OWNER/ledger/issues"
+    "url": "https://github.com/getmithril/ledger/issues"
   },
   "engines": {
     "node": ">=20"

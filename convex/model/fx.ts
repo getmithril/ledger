@@ -11,7 +11,7 @@
 
 import type { Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
-import { FX_SCALE } from "../lib/money";
+import { FX_SCALE, convertMinor, convertMinorInverse } from "../lib/money";
 import type { ReadCtx } from "./context";
 
 export async function findRate(
@@ -56,6 +56,59 @@ async function latestOnOrBefore(
     .order("desc")
     .first();
   return shared ? shared.scaledRate : null;
+}
+
+/** How much of a document a payment clears, when the two are not in the same
+ *  currency.
+ *
+ *  A bill raised in PHP is carried in the ledger at the rate on its issue date;
+ *  its `amountDue` is PHP. A USD bank line that pays it therefore cannot be
+ *  subtracted from that balance directly — doing so leaves a payable that never
+ *  closes and an aging report denominated in nothing at all. So the money that
+ *  moved is translated back at the *document's* rate, not the payment's, which
+ *  is what makes the payable extinguish at the value it was booked at and puts
+ *  the rate difference where it belongs: in FX gain or loss.
+ *
+ *  `explicit` is the caller stating the amount themselves, and is always read
+ *  in the document's currency. */
+export function settleAcrossCurrencies(input: {
+  /** What actually moved, in the entity's functional currency. */
+  baseAmount: number;
+  /** Outstanding on the document, in the document's currency. */
+  amountDue: number;
+  documentCurrency: string;
+  functionalCurrency: string;
+  /** Document currency → functional, scaled by 1e8. */
+  documentRate: number;
+  explicit?: number;
+}): { applied: number; appliedBase: number } {
+  const { baseAmount, amountDue, documentCurrency, functionalCurrency, documentRate, explicit } = input;
+
+  if (documentCurrency === functionalCurrency) {
+    const applied = explicit ?? baseAmount;
+    return { applied, appliedBase: applied };
+  }
+  if (explicit !== undefined) {
+    return {
+      applied: explicit,
+      appliedBase: convertMinor(explicit, documentCurrency, functionalCurrency, documentRate),
+    };
+  }
+
+  // Paying exactly what the balance is carried at settles it in full. Deriving
+  // the amount by inverse conversion instead would leave a rounding crumb
+  // outstanding — 2952.00 PLN becomes 807.37 USD becomes 2951.99 PLN — and a
+  // bill that is one grosz short of paid is a bill nobody can close.
+  const carrying = convertMinor(amountDue, documentCurrency, functionalCurrency, documentRate);
+  const applied =
+    baseAmount === carrying
+      ? amountDue
+      : convertMinorInverse(baseAmount, documentCurrency, functionalCurrency, documentRate);
+
+  return {
+    applied,
+    appliedBase: convertMinor(applied, documentCurrency, functionalCurrency, documentRate),
+  };
 }
 
 export async function requireRate(
