@@ -667,7 +667,9 @@ select:disabled { opacity: .55; cursor: not-allowed; }
   color: var(--steel);
   font-weight: 500;
   text-align: left;
-  padding: 0 12px 8px;
+  /* Top padding as well as bottom: the header row is the first thing inside
+     `.surface`, and without it the labels sit flush against the panel's edge. */
+  padding: 12px 12px 8px;
   white-space: nowrap;
 }
 .tbl td {
