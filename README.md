@@ -20,10 +20,27 @@ not open to the public yet — write to us.
 You need Node 20+. Nothing else — no account, no signup, no database to
 provision, no container to run.
 
-Three steps, all of them here: **start the engine, get a key, open the UI.** The
-install is not finished until the third — an engine with no screen is something
-only an agent can read, and if you are an agent doing this for somebody, they
-are the one who will need to look.
+Three steps — **start the engine, get a key, open the UI** — and one command that
+does all three:
+
+```bash
+git clone https://github.com/getmithril/ledger.git
+cd ledger
+npm run setup
+```
+
+It runs the backend on your machine, creates an organization, writes the key
+into `web/.env.local`, starts the UI, and prints both addresses once they
+answer. Ctrl-C stops them together. It refuses rather than overwrites: a
+checkout that already has a deployment, or a `web/` already pointed somewhere,
+keeps what it has.
+
+The install is not finished until that third step. An engine with no screen is
+something only an agent can read, and if you are an agent setting this up for
+somebody, they are the one who will need to look.
+
+The rest of this section is those same three steps by hand — what `npm run
+setup` is doing, and what to follow if you want only the API.
 
 ### 1. Start the engine
 
@@ -394,6 +411,7 @@ convex/
   lib/                 money, dates, errors, ids, request parsing
   model/               posting engine, reference resolution, serializers
   ops/                 the operations themselves
+scripts/setup.mjs      the three setup steps as one command
 scripts/e2e.mjs        live end-to-end suite
 web/                   the UI — see web/README.md
 ```
