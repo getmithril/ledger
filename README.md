@@ -20,6 +20,13 @@ not open to the public yet — write to us.
 You need Node 20+. Nothing else — no account, no signup, no database to
 provision, no container to run.
 
+Three steps, all of them here: **start the engine, get a key, open the UI.** The
+install is not finished until the third — an engine with no screen is something
+only an agent can read, and if you are an agent doing this for somebody, they
+are the one who will need to look.
+
+### 1. Start the engine
+
 ```bash
 git clone https://github.com/getmithril/ledger.git
 cd ledger
@@ -48,12 +55,7 @@ Leave `npx convex dev` running. The backend is a child of that process, so the
 API is up only while it is, and it pushes your edits on save. See
 [`.env.example`](.env.example) for what the variables mean.
 
-Two steps left, both below: a key, and the screen that reads it. **Setting this
-up for somebody else — as an agent, from this README — means doing all three.**
-Books nobody can look at are half an installation, and the person you are doing
-it for has no other way to see what you booked.
-
-## Getting an API key
+### 2. Get a key
 
 ```bash
 curl -X POST $LEDGER/v1/bootstrap -H 'Content-Type: application/json' \
@@ -62,21 +64,18 @@ curl -X POST $LEDGER/v1/bootstrap -H 'Content-Type: application/json' \
 
 Returns an organization and its first key. Send it as
 `Authorization: Bearer lk_live_…` on everything else, and keep it — it is shown
-once:
+once, and only a hash of it is stored:
 
 ```bash
 export KEY=lk_live_…
 ```
 
-`GET /v1/discover` needs no key and describes the entire API — that is the
-intended first call.
+### 3. Open the books in a browser
 
-## Open the books in a browser
-
-The last step. A local Ledger and the UI in `web/` are the two halves of
-self-hosting: the API is what an agent drives, and this is where a person reads
-what it did. In a second terminal, with `npx convex dev` still running in the
-first:
+The step that finishes the install. A local Ledger and the UI in `web/` are the
+two halves of self-hosting: the API is what an agent drives, and this is where a
+person reads what it did. In a second terminal, with `npx convex dev` still
+running in the first:
 
 ```bash
 cd web && npm install
@@ -406,11 +405,11 @@ else — no shared database, no shared code, no private endpoints. Nothing here
 depends on it: the engine is complete without it, and the UI is a consumer of
 the same public surface a third-party integrator would build against. That is an
 architectural claim rather than advice to skip it — [set it
-up](#open-the-books-in-a-browser), because the alternative is books only an
+up](#3-open-the-books-in-a-browser), because the alternative is books only an
 agent can read.
 
 Two environment variables and it is running — see [Open the books in a
-browser](#open-the-books-in-a-browser) above, which is the self-hosted setup end
+browser](#3-open-the-books-in-a-browser) above, which is the self-hosted setup end
 to end.
 
 For a team it runs a second shape, with accounts and a mapping from a person to

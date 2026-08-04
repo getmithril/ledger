@@ -1,7 +1,7 @@
 # Ledger — web
 
 The UI for [Ledger](../README.md), and the last step of
-[setting it up](../README.md#open-the-books-in-a-browser). It reads a Ledger
+[setting it up](../README.md#3-open-the-books-in-a-browser). It reads a Ledger
 deployment over the public HTTP API and nothing else — no shared database, no
 shared code, no private endpoints. Everything on screen comes from a call you
 could make with `curl`.
@@ -37,7 +37,7 @@ LEDGER_URL=http://127.0.0.1:3211 LEDGER_API_KEY=lk_live_… npm run dev
 `LEDGER_URL` is the Ledger deployment's `CONVEX_SITE_URL` — a loopback address
 when it runs locally, which is the documented way to run it, so read the port
 out of the Ledger's own `.env.local` rather than copying the one above. The
-[root README](../README.md#open-the-books-in-a-browser) walks the two together,
+[root README](../README.md#3-open-the-books-in-a-browser) walks the two together,
 from an empty checkout to books on screen.
 
 That is the whole of it. No Convex project, no account, no connect screen — the
@@ -49,8 +49,9 @@ them.
 > these books. Localhost or a private network only. On a public hostname the app
 > shows a banner saying so; it does not stop you.
 
-`LEDGER_URL` is read at **build** time to decide the mode, so changing it needs
-a rebuild rather than a restart.
+`LEDGER_URL` is what decides the mode, and it is read when the server starts:
+`npm run dev` restarts itself when you edit `.env.local`, while a production
+build bakes the mode in and needs rebuilding rather than restarting.
 
 ### Accounts
 
