@@ -1,0 +1,40 @@
+{
+  "name": "ledger",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Ledger — an agent-native bookkeeping API. QuickBooks for agents.",
+  "license": "Apache-2.0",
+  "author": "Max Martinez Ruts",
+  "homepage": "https://github.com/OWNER/ledger#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OWNER/ledger.git"
+  },
+  "bugs": {
+    "url": "https://github.com/OWNER/ledger/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "convex dev",
+    "deploy": "convex deploy",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "e2e": "node scripts/e2e.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "convex": "^1.31.0"
+  },
+  "devDependencies": {
+    "@edge-runtime/vm": "^5.0.0",
+    "convex-test": "^0.0.38",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  },
+  "allowScripts": {
+    "esbuild@0.27.0": true
+  }
+}

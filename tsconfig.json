@@ -1,0 +1,16 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "lib": ["ESNext", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    "allowJs": true,
+    "types": ["vitest/globals"]
+  },
+  "include": ["convex/**/*.ts", "scripts/**/*.ts"],
+  "exclude": ["node_modules"]
+}

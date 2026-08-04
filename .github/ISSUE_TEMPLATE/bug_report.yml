@@ -1,0 +1,56 @@
+name: Bug report
+description: Something returned the wrong result, or the wrong error.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If this has a security impact, please **stop** and follow
+        [SECURITY.md](../blob/main/SECURITY.md) instead of filing here.
+
+  - type: textarea
+    id: request
+    attributes:
+      label: The request
+      description: Method, path, and body. Redact your API key.
+      render: http
+      placeholder: |
+        POST /v1/invoices
+        {"entity": "ent_x", "lines": [...]}
+    validations:
+      required: true
+
+  - type: textarea
+    id: response
+    attributes:
+      label: The response
+      description: >
+        Status code and body. For a posting bug, include the journal entry that
+        came back — every write returns one.
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+      description: For accounting bugs, say what should have been debited and credited, and why.
+    validations:
+      required: true
+
+  - type: input
+    id: jurisdiction
+    attributes:
+      label: Jurisdiction
+      placeholder: US, CH, or n/a
+
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment
+      options:
+        - Self-hosted Convex deployment
+        - Hosted Ledger
+    validations:
+      required: true

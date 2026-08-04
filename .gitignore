@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Convex — local deployment credentials, never commit
+.env.local
+.env
+.env.*.local
+
+# Convex generated types are committed on purpose: they let `npm run typecheck`
+# and CI work without a deployment. Only the local cache is ignored.
+.convex/
+
+# Build / test output
+dist/
+coverage/
+*.tsbuildinfo
+
+# Editors & OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+
+# Logs
+*.log
+npm-debug.log*

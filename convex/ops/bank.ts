@@ -1,0 +1,638 @@
+// Bank feeds: import, match, categorize, reconcile.
+//
+// A bank line is not a transaction — it is evidence that one happened. So an
+// imported line starts `unmatched` and stays out of the ledger until it is
+// either matched to a document already booked (an invoice payment) or
+// categorized into an account (a card purchase nobody entered). That ordering
+// is what stops the classic double-count: booking a bill, then booking the bank
+// line that paid it, and showing the expense twice.
+//
+// `suggest` exists because matching is the single most repetitive judgement in
+// bookkeeping, and an agent asking "what does this line probably settle?" is
+// cheaper than the same agent listing every open invoice and reasoning over it.
+
+import type { Doc, Id } from "../_generated/dataModel";
+import { fail } from "../lib/errors";
+import { assertDate, daysBetween } from "../lib/dates";
+import { newId } from "../lib/ids";
+import { assertInteger, formatMinor, normalizeCurrency } from "../lib/money";
+import { arr, asObject, bool, num, optNum, optStr, rejectUnknown, str } from "../lib/request";
+import { audit } from "../model/audit";
+import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
+import { pageOf, readLimit } from "../model/paginate";
+import { postEntry } from "../model/posting";
+import { requireRole, resolveAccount, resolveParty, resolveTaxCode } from "../model/resolve";
+import { bankAccountOut, bankTransactionOut, journalEntryOut } from "../model/serialize";
+import { loadDoc, refreshDocumentBalance } from "./trade";
+import type { OpInput } from "./types";
+
+// ------------------------------------------------------------- bank accounts
+
+const BANK_ACCOUNT_FIELDS = [
+  "name", "account", "currency", "institution", "identifier", "opening_balance",
+  "is_active", "external_id",
+] as const;
+
+export async function createBankAccount(ctx: WriteCtx, input: OpInput) {
+  requireScope(ctx, "write");
+  const entity = await loadEntity(ctx, input.params.entityId);
+  const body = asObject(input.body);
+  rejectUnknown(body, BANK_ACCOUNT_FIELDS, "POST /v1/entities/{entity}/bank-accounts");
+
+  const glAccount = await resolveAccount(ctx, entity._id, optStr(body, "account") ?? "role:bank", "account");
+  if (glAccount.type !== "asset" && glAccount.type !== "liability") {
+    fail("invalid_field", `Account ${glAccount.code} is a ${glAccount.type} account; a bank account must map to an asset (bank/cash) or a liability (credit card).`, {
+      field: "account",
+    });
+  }
+
+  const publicId = newId("bankAccount");
+  const id = await ctx.db.insert("bankAccounts", {
+    publicId,
+    entityId: entity._id,
+    name: str(body, "name", { max: 200 }),
+    accountId: glAccount._id,
+    accountCode: glAccount.code,
+    currency: normalizeCurrency(optStr(body, "currency") ?? glAccount.currency ?? entity.functionalCurrency, "currency"),
+    institution: optStr(body, "institution"),
+    identifier: optStr(body, "identifier"),
+    openingBalance: optNum(body, "opening_balance"),
+    isActive: bool(body, "is_active", true),
+    externalId: optStr(body, "external_id"),
+    createdAt: ctx.now,
+  });
+
+  await audit(ctx, {
+    entityId: entity._id,
+    action: "bank_account.create",
+    resourceType: "bank_account",
+    resourceId: publicId,
+    summary: `Connected bank account "${body.name}" to GL ${glAccount.code}.`,
+  });
+  return bankAccountOut((await ctx.db.get(id))!);
+}
+
+export async function listBankAccounts(ctx: ReadCtx, input: OpInput) {
+  requireScope(ctx, "read");
+  const entity = await loadEntity(ctx, input.params.entityId);
+  const rows = await ctx.db
+    .query("bankAccounts")
+    .withIndex("by_entity", (q) => q.eq("entityId", entity._id))
+    .collect();
+  return { data: rows.map(bankAccountOut) };
+}
+
+// --------------------------------------------------------------- transactions
+
+export async function importBankTransactions(ctx: WriteCtx, input: OpInput) {
+  requireScope(ctx, "write");
+  const entity = await loadEntity(ctx, input.params.entityId);
+  const body = asObject(input.body);
+  rejectUnknown(body, ["bank_account", "transactions"], "POST /v1/entities/{entity}/bank-transactions");
+
+  const bankAccount = await loadBankAccount(ctx, entity._id, str(body, "bank_account"));
+  const rows = arr(body, "transactions", { min: 1, max: 1000 });
+
+  const imported: unknown[] = [];
+  const skipped: unknown[] = [];
+
+  for (let i = 0; i < rows.length; i++) {
+    const t = asObject(rows[i], `\`transactions[${i}]\``);
+    rejectUnknown(
+      t,
+      ["date", "amount", "description", "counterparty", "balance_after", "external_id", "currency"],
+      `transactions[${i}]`,
+    );
+
+    const externalId = optStr(t, "external_id");
+    if (externalId) {
+      // Re-importing a statement is normal — an agent pulling a bank feed daily
+      // will see the same lines repeatedly. Dedupe rather than double-count.
+      const existing = await ctx.db
+        .query("bankTransactions")
+        .withIndex("by_entity_external", (q) => q.eq("entityId", entity._id).eq("externalId", externalId))
+        .unique();
+      if (existing) {
+        skipped.push({ external_id: externalId, reason: "already_imported", id: existing.publicId });
+        continue;
+      }
+    }
+
+    const publicId = newId("bankTransaction");
+    await ctx.db.insert("bankTransactions", {
+      publicId,
+      entityId: entity._id,
+      bankAccountId: bankAccount._id,
+      date: assertDate(t.date, `transactions[${i}].date`),
+      amount: assertInteger(num(t, "amount"), `transactions[${i}].amount`),
+      currency: normalizeCurrency(optStr(t, "currency") ?? bankAccount.currency, `transactions[${i}].currency`),
+      description: str(t, "description", { max: 1000 }),
+      counterparty: optStr(t, "counterparty", { max: 400 }),
+      balanceAfter: optNum(t, "balance_after"),
+      status: "unmatched",
+      externalId,
+      importedAt: ctx.now,
+    });
+    imported.push(publicId);
+  }
+
+  await audit(ctx, {
+    entityId: entity._id,
+    action: "bank_transaction.import",
+    resourceType: "bank_account",
+    resourceId: bankAccount.publicId,
+    summary: `Imported ${imported.length} bank line(s) into ${bankAccount.name}, skipped ${skipped.length} duplicate(s).`,
+  });
+
+  return {
+    imported: imported.length,
+    skipped: skipped.length,
+    skipped_details: skipped,
+    ids: imported,
+    next_step: `GET /v1/entities/${entity.publicId}/bank-transactions?status=unmatched to work through what needs classifying.`,
+  };
+}
+
+export async function listBankTransactions(ctx: ReadCtx, input: OpInput) {
+  requireScope(ctx, "read");
+  const entity = await loadEntity(ctx, input.params.entityId);
+  const q = input.query;
+
+  let rows = await ctx.db
+    .query("bankTransactions")
+    .withIndex("by_entity_date", (qq) => qq.eq("entityId", entity._id))
+    .order("desc")
+    .collect();
+
+  if (q.bank_account) {
+    const ba = await loadBankAccount(ctx, entity._id, q.bank_account);
+    rows = rows.filter((t) => t.bankAccountId === ba._id);
+  }
+  if (q.status) rows = rows.filter((t) => t.status === q.status);
+  if (q.from) rows = rows.filter((t) => t.date >= assertDate(q.from, "from"));
+  if (q.to) rows = rows.filter((t) => t.date <= assertDate(q.to, "to"));
+  if (q.direction === "in") rows = rows.filter((t) => t.amount > 0);
+  if (q.direction === "out") rows = rows.filter((t) => t.amount < 0);
+
+  const page = pageOf(rows, readLimit(q), q.cursor, (r) => r.publicId);
+  return {
+    data: page.data.map(bankTransactionOut),
+    page: page.page,
+    summary: {
+      unmatched: rows.filter((t) => t.status === "unmatched").length,
+      total: rows.length,
+    },
+  };
+}
+
+/** What might this line be? Ranked, with reasons, so the caller can decide. */
+export async function suggestBankMatches(ctx: ReadCtx, input: OpInput) {
+  requireScope(ctx, "read");
+  const entity = await loadEntity(ctx, input.params.entityId);
+  const tx = await loadBankTransaction(ctx, entity._id, input.params.bankTransactionId);
+
+  const kind = tx.amount > 0 ? ("invoice" as const) : ("bill" as const);
+  const table = kind === "invoice" ? ("invoices" as const) : ("bills" as const);
+  const target = Math.abs(tx.amount);
+
+  const open = (await ctx.db
+    .query(table)
+    .withIndex("by_entity_status", (q) => q.eq("entityId", entity._id).eq("status", "open"))
+    .collect()) as Doc<"invoices">[];
+  const partial = (await ctx.db
+    .query(table)
+    .withIndex("by_entity_status", (q) => q.eq("entityId", entity._id).eq("status", "partially_paid"))
+    .collect()) as Doc<"invoices">[];
+
+  const candidates = [...open, ...partial].map((doc) => {
+    const reasons: string[] = [];
+    let score = 0;
+    if (doc.amountDue === target) {
+      score += 60;
+      reasons.push("amount matches exactly");
+    } else if (Math.abs(doc.amountDue - target) <= Math.max(100, Math.round(target * 0.01))) {
+      score += 30;
+      reasons.push("amount matches within 1%");
+    }
+    const gap = Math.abs(daysBetween(doc.issueDate, tx.date));
+    if (gap <= 45) {
+      score += Math.max(0, 25 - Math.floor(gap / 2));
+      reasons.push(`dated ${gap} day(s) from the ${kind}`);
+    }
+    const haystack = `${tx.description} ${tx.counterparty ?? ""}`.toLowerCase();
+    if (doc.partyName && haystack.includes(doc.partyName.toLowerCase())) {
+      score += 25;
+      reasons.push(`counterparty mentions "${doc.partyName}"`);
+    }
+    if (haystack.includes(doc.number.toLowerCase())) {
+      score += 40;
+      reasons.push(`statement text contains the ${kind} number`);
+    }
+    return { doc, score, reasons };
+  });
+
+  const ranked = candidates
+    .filter((c) => c.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5);
+
+  return {
+    bank_transaction: bankTransactionOut(tx),
+    suggestions: ranked.map((c) => ({
+      type: kind,
+      id: c.doc.publicId,
+      number: c.doc.number,
+      party: c.doc.partyName,
+      amount_due: c.doc.amountDue,
+      currency: c.doc.currency,
+      confidence: Math.min(100, c.score),
+      reasons: c.reasons,
+      apply: {
+        method: "POST",
+        path: `/v1/entities/${entity.publicId}/bank-transactions/${tx.publicId}/match`,
+        body: { [kind]: c.doc.publicId },
+      },
+    })),
+    fallback: {
+      note: "If none of these fit, categorize the line into an account instead.",
+      method: "POST",
+      path: `/v1/entities/${entity.publicId}/bank-transactions/${tx.publicId}/categorize`,
+      body: { account: "role:uncategorized_expense", description: tx.description },
+    },
+  };
+}
+
+/** Match a bank line to a document — records the payment and clears the line. */
+export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
+  requireScope(ctx, "write");
+  const entity = await loadEntity(ctx, input.params.entityId);
+  const tx = await loadBankTransaction(ctx, entity._id, input.params.bankTransactionId);
+  const body = asObject(input.body);
+  rejectUnknown(body, ["invoice", "bill", "document", "amount"], "POST .../bank-transactions/{id}/match");
+
+  if (tx.status !== "unmatched") {
+    fail("conflict", `This bank line is already ${tx.status}.`, {
+      hint: "Unmatch it first if you need to redo it.",
+      details: { matched: tx.matchedType ? { type: tx.matchedType, id: tx.matchedId } : undefined },
+    });
+  }
+
+  const kind = tx.amount > 0 ? ("invoice" as const) : ("bill" as const);
+  const ref = optStr(body, kind) ?? optStr(body, "document");
+  if (!ref) {
+    fail("missing_field", `\`${kind}\` is required.`, {
+      field: kind,
+      hint:
+        tx.amount > 0
+          ? "Money came in, so this settles a sales invoice."
+          : "Money went out, so this settles a purchase bill.",
+    });
+  }
+
+  const doc = await loadDoc(ctx, entity._id, kind, ref);
+  if (doc.status === "void" || doc.status === "draft") {
+    fail("document_not_open", `${kind} ${doc.number} is ${doc.status}.`, { field: kind });
+  }
+
+  const amount = body.amount !== undefined ? assertInteger(num(body, "amount"), "amount") : Math.abs(tx.amount);
+  if (amount > doc.amountDue) {
+    fail("overallocated", `${kind} ${doc.number} only has ${doc.amountDue} outstanding.`, {
+      field: "amount",
+      details: { amount_due: doc.amountDue, requested: amount },
+    });
+  }
+
+  const bankAccount = (await ctx.db.get(tx.bankAccountId))!;
+  const glAccount = (await ctx.db.get(bankAccount.accountId))!;
+  const counter = await requireRole(
+    ctx,
+    entity._id,
+    kind === "invoice" ? "accounts_receivable" : "accounts_payable",
+    "settle a matched bank line",
+  );
+
+  const { entry, lines } = await postEntry(ctx, {
+    entity,
+    date: tx.date,
+    memo: `Bank: ${tx.description} → ${kind} ${doc.number}`,
+    sourceType: "bank_match",
+    sourceId: tx.publicId,
+    lines: [
+      {
+        accountId: glAccount._id,
+        accountCode: glAccount.code,
+        accountRole: glAccount.role,
+        description: tx.description,
+        amount: tx.amount > 0 ? amount : -amount,
+        currency: tx.currency,
+        partyId: doc.partyId,
+      },
+      {
+        accountId: counter._id,
+        accountCode: counter.code,
+        accountRole: counter.role,
+        description: `${doc.partyName} — ${doc.number}`,
+        amount: tx.amount > 0 ? -amount : amount,
+        currency: tx.currency,
+        partyId: doc.partyId,
+      },
+    ],
+  });
+
+  await ctx.db.patch(doc._id, { amountPaid: doc.amountPaid + amount });
+  const updated = await refreshDocumentBalance(ctx, kind, doc._id);
+
+  await ctx.db.patch(tx._id, {
+    status: "matched",
+    matchedType: kind,
+    matchedId: doc.publicId,
+    journalEntryId: entry._id,
+  });
+
+  await audit(ctx, {
+    entityId: entity._id,
+    action: "bank_transaction.match",
+    resourceType: "bank_transaction",
+    resourceId: tx.publicId,
+    summary: `Matched ${formatMinor(tx.amount, tx.currency)} to ${kind} ${doc.number}.`,
+  });
+
+  return {
+    ...bankTransactionOut((await ctx.db.get(tx._id))!),
+    settled: {
+      type: kind,
+      id: updated.publicId,
+      number: updated.number,
+      amount_applied: amount,
+      amount_due: updated.amountDue,
+      status: updated.status,
+    },
+    journal_entry: journalEntryOut(entry, lines),
+  };
+}
+
+/** Categorize a bank line straight into the ledger — no document involved. */
+export async function categorizeBankTransaction(ctx: WriteCtx, input: OpInput) {
+  requireScope(ctx, "write");
+  const entity = await loadEntity(ctx, input.params.entityId);
+  const tx = await loadBankTransaction(ctx, entity._id, input.params.bankTransactionId);
+  const body = asObject(input.body);
+  rejectUnknown(body, ["account", "splits", "description", "tax_code", "party", "memo"], "POST .../categorize");
+
+  if (tx.status !== "unmatched") {
+    fail("conflict", `This bank line is already ${tx.status}.`);
+  }
+
+  const bankAccount = (await ctx.db.get(tx.bankAccountId))!;
+  const glAccount = (await ctx.db.get(bankAccount.accountId))!;
+  const partyRef = optStr(body, "party");
+  const party = partyRef ? await resolveParty(ctx, entity._id, partyRef, "party") : undefined;
+
+  // The categorization is the mirror of the bank movement, so a single account
+  // or a set of splits that must add up to it.
+  type Split = { accountId: Id<"accounts">; code: string; role?: string; amount: number; taxCode?: Doc<"taxCodes">; description?: string };
+  const splits: Split[] = [];
+
+  if (body.splits !== undefined) {
+    const raw = arr(body, "splits", { min: 1, max: 100 });
+    for (let i = 0; i < raw.length; i++) {
+      const s = asObject(raw[i], `\`splits[${i}]\``);
+      rejectUnknown(s, ["account", "amount", "description", "tax_code"], `splits[${i}]`);
+      const acc = await resolveAccount(ctx, entity._id, str(s, "account"), `splits[${i}].account`);
+      const taxRef = optStr(s, "tax_code");
+      splits.push({
+        accountId: acc._id,
+        code: acc.code,
+        role: acc.role,
+        amount: assertInteger(num(s, "amount"), `splits[${i}].amount`),
+        taxCode: taxRef ? await resolveTaxCode(ctx, entity._id, taxRef, `splits[${i}].tax_code`) : undefined,
+        description: optStr(s, "description", { max: 1000 }),
+      });
+    }
+    const sum = splits.reduce((a, s) => a + s.amount, 0);
+    if (sum !== Math.abs(tx.amount)) {
+      fail("invalid_field", "The splits do not add up to the bank line.", {
+        field: "splits",
+        hint: `Splits total ${sum}, the line is ${Math.abs(tx.amount)}. Amounts are positive; the direction comes from the bank line.`,
+        details: { splits_total: sum, transaction_amount: Math.abs(tx.amount) },
+      });
+    }
+  } else {
+    const accRef = optStr(body, "account");
+    if (!accRef) {
+      fail("missing_field", "`account` is required (or `splits` for more than one).", {
+        field: "account",
+        hint:
+          tx.amount < 0
+            ? 'Money out — an expense account, e.g. "6300" or "role:uncategorized_expense".'
+            : 'Money in — an income account, e.g. "role:sales" or "role:uncategorized_income".',
+      });
+    }
+    const acc = await resolveAccount(ctx, entity._id, accRef, "account");
+    const taxRef = optStr(body, "tax_code");
+    splits.push({
+      accountId: acc._id,
+      code: acc.code,
+      role: acc.role,
+      amount: Math.abs(tx.amount),
+      taxCode: taxRef ? await resolveTaxCode(ctx, entity._id, taxRef, "tax_code") : undefined,
+    });
+  }
+
+  const description = optStr(body, "description") ?? tx.description;
+  const outflow = tx.amount < 0;
+  const postings = [];
+
+  for (const s of splits) {
+    // Money out debits the category; money in credits it.
+    const gross = s.amount;
+    const rateBp = s.taxCode?.rateBp ?? 0;
+    const reclaimable = Boolean(s.taxCode?.reclaimable) && outflow;
+    const taxAmount = rateBp === 0 ? 0 : Math.round((gross * rateBp) / (10_000 + rateBp));
+    const net = gross - taxAmount;
+
+    // Tax is inside the bank amount — a statement line is always gross.
+    const categoryAmount = reclaimable || !outflow ? net : gross;
+    postings.push({
+      accountId: s.accountId,
+      accountCode: s.code,
+      accountRole: s.role,
+      description: s.description ?? description,
+      amount: outflow ? categoryAmount : -categoryAmount,
+      currency: tx.currency,
+      taxCodeId: s.taxCode?._id,
+      taxCode: s.taxCode?.code,
+      partyId: party?._id,
+    });
+
+    if (taxAmount !== 0 && s.taxCode) {
+          const role = outflow
+        ? (s.taxCode.inputAccountRole ?? "tax_input")
+        : (s.taxCode.outputAccountRole ?? "tax_output");
+      if (outflow && !reclaimable) {
+        // Non-reclaimable purchase tax stayed inside categoryAmount above.
+      } else {
+        const taxAccount = await requireRole(ctx, entity._id, role, `book ${s.taxCode.code} on a bank line`);
+        postings.push({
+          accountId: taxAccount._id,
+          accountCode: taxAccount.code,
+          accountRole: taxAccount.role,
+          description: `${s.taxCode.code} on ${net}`,
+          amount: outflow ? taxAmount : -taxAmount,
+          currency: tx.currency,
+          taxCodeId: s.taxCode._id,
+          taxCode: s.taxCode.code,
+          taxableBase: net,
+          taxDirection: outflow ? ("input" as const) : ("output" as const),
+          partyId: party?._id,
+        });
+      }
+    }
+  }
+
+  postings.push({
+    accountId: glAccount._id,
+    accountCode: glAccount.code,
+    accountRole: glAccount.role,
+    description,
+    amount: tx.amount,
+    currency: tx.currency,
+    partyId: party?._id,
+  });
+
+  const { entry, lines } = await postEntry(ctx, {
+    entity,
+    date: tx.date,
+    memo: optStr(body, "memo") ?? `Bank: ${description}`,
+    sourceType: "bank_categorization",
+    sourceId: tx.publicId,
+    lines: postings,
+  });
+
+  await ctx.db.patch(tx._id, { status: "categorized", journalEntryId: entry._id });
+  await audit(ctx, {
+    entityId: entity._id,
+    action: "bank_transaction.categorize",
+    resourceType: "bank_transaction",
+    resourceId: tx.publicId,
+    summary: `Categorized ${formatMinor(tx.amount, tx.currency)} to ${splits.map((s) => s.code).join(", ")}.`,
+  });
+
+  return {
+    ...bankTransactionOut((await ctx.db.get(tx._id))!),
+    journal_entry: journalEntryOut(entry, lines),
+  };
+}
+
+/** Reconcile a statement: does the ledger agree with the bank on a given date? */
+export async function reconcileBankAccount(ctx: WriteCtx, input: OpInput) {
+  requireScope(ctx, "write");
+  const entity = await loadEntity(ctx, input.params.entityId);
+  const body = asObject(input.body);
+  rejectUnknown(body, ["bank_account", "statement_date", "statement_balance"], "POST .../reconciliations");
+
+  const bankAccount = await loadBankAccount(ctx, entity._id, str(body, "bank_account"));
+  const statementDate = assertDate(body.statement_date, "statement_date");
+  const statementBalance = assertInteger(num(body, "statement_balance"), "statement_balance");
+
+  const lines = await ctx.db
+    .query("journalLines")
+    .withIndex("by_entity_account_date", (q) =>
+      q.eq("entityId", entity._id).eq("accountId", bankAccount.accountId).lte("date", statementDate),
+    )
+    .collect();
+  const ledgerBalance = lines.filter((l) => l.status === "posted").reduce((a, l) => a + l.baseAmount, 0);
+  const difference = statementBalance - ledgerBalance;
+
+  const unmatched = (
+    await ctx.db
+      .query("bankTransactions")
+      .withIndex("by_account_date", (q) => q.eq("bankAccountId", bankAccount._id).lte("date", statementDate))
+      .collect()
+  ).filter((t) => t.status === "unmatched");
+
+  const publicId = newId("reconciliation");
+  await ctx.db.insert("reconciliations", {
+    publicId,
+    entityId: entity._id,
+    bankAccountId: bankAccount._id,
+    statementDate,
+    statementBalance,
+    ledgerBalance,
+    difference,
+    clearedCount: lines.filter((l) => l.status === "posted").length,
+    status: difference === 0 ? "balanced" : "out_of_balance",
+    createdAt: ctx.now,
+  });
+
+  await audit(ctx, {
+    entityId: entity._id,
+    action: "bank_account.reconcile",
+    resourceType: "bank_account",
+    resourceId: bankAccount.publicId,
+    summary: `Reconciled ${bankAccount.name} at ${statementDate}: difference ${difference}.`,
+  });
+
+  return {
+    id: publicId,
+    object: "reconciliation",
+    bank_account: bankAccount.name,
+    statement_date: statementDate,
+    statement_balance: statementBalance,
+    ledger_balance: ledgerBalance,
+    difference,
+    difference_formatted: formatMinor(difference, bankAccount.currency),
+    status: difference === 0 ? "balanced" : "out_of_balance",
+    unmatched_transactions: unmatched.length,
+    ...(difference !== 0
+      ? {
+          hint:
+            `The ledger and the statement disagree by ${formatMinor(difference, bankAccount.currency)}. ` +
+            (unmatched.length > 0
+              ? `${unmatched.length} imported bank line(s) up to this date are still unmatched — classify those first.`
+              : "Every imported line is classified, so the gap is a transaction that never reached the bank feed, or a duplicate."),
+          unmatched: unmatched.slice(0, 20).map(bankTransactionOut),
+        }
+      : {}),
+  };
+}
+
+async function loadBankAccount(ctx: ReadCtx, entityId: Id<"entities">, ref: string): Promise<Doc<"bankAccounts">> {
+  const byId = await ctx.db
+    .query("bankAccounts")
+    .withIndex("by_public_id", (q) => q.eq("publicId", ref))
+    .unique();
+  if (byId && byId.entityId === entityId) return byId;
+  const all = await ctx.db
+    .query("bankAccounts")
+    .withIndex("by_entity", (q) => q.eq("entityId", entityId))
+    .collect();
+  const byName = all.filter((b) => b.name.toLowerCase() === ref.toLowerCase());
+  if (byName.length === 1) return byName[0];
+  const byExternal = all.filter((b) => b.externalId === ref);
+  if (byExternal.length === 1) return byExternal[0];
+  fail("not_found", `No bank account matching "${ref}" on this entity.`, {
+    field: "bank_account",
+    hint: all.length
+      ? `Available: ${all.map((b) => `${b.name} (${b.publicId})`).join(", ")}.`
+      : `Create one first: POST /v1/entities/{entity}/bank-accounts.`,
+  });
+}
+
+async function loadBankTransaction(
+  ctx: ReadCtx,
+  entityId: Id<"entities">,
+  ref: string,
+): Promise<Doc<"bankTransactions">> {
+  const byId = await ctx.db
+    .query("bankTransactions")
+    .withIndex("by_public_id", (q) => q.eq("publicId", ref))
+    .unique();
+  if (byId && byId.entityId === entityId) return byId;
+  const byExternal = await ctx.db
+    .query("bankTransactions")
+    .withIndex("by_entity_external", (q) => q.eq("entityId", entityId).eq("externalId", ref))
+    .unique();
+  if (byExternal) return byExternal;
+  fail("not_found", `No bank transaction matching "${ref}" on this entity.`);
+}

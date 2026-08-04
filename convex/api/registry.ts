@@ -1,0 +1,151 @@
+// Op name → implementation.
+//
+// The HTTP layer never imports a handler directly; it looks one up here by the
+// name the route table gave it. That indirection is what lets the same set of
+// operations be exposed over REST today and over MCP later without either
+// transport owning the logic.
+
+import * as accounts from "../ops/accounts";
+import * as bank from "../ops/bank";
+import * as creditNotes from "../ops/creditNotes";
+import * as dimensions from "../ops/dimensions";
+import * as documents from "../ops/documents";
+import * as entities from "../ops/entities";
+import * as expenses from "../ops/expenses";
+import * as misc from "../ops/misc";
+import * as payments from "../ops/payments";
+import * as reports from "../ops/reports";
+import * as status from "../ops/status";
+import * as tax from "../ops/tax";
+import * as trade from "../ops/trade";
+import { discover, health } from "./discover";
+import type { MutationOp, QueryOp } from "../ops/types";
+
+export const QUERY_OPS: Record<string, QueryOp> = {
+  discover,
+  health,
+  listJurisdictions: entities.listJurisdictionsOp,
+  getJurisdiction: entities.getJurisdictionOp,
+
+  listApiKeys: misc.listApiKeys,
+
+  listEntities: entities.listEntities,
+  getEntity: entities.getEntity,
+  overview: reports.overview,
+
+  listAccounts: accounts.listAccounts,
+  getAccount: accounts.getAccount,
+  listTaxCodes: accounts.listTaxCodes,
+
+  listParties: accounts.listParties,
+  getParty: accounts.getParty,
+
+  listInvoices: (ctx, i) => trade.listTradeDocuments(ctx, i, "invoice"),
+  getInvoice: (ctx, i) => trade.getTradeDocument(ctx, i, "invoice"),
+  listBills: (ctx, i) => trade.listTradeDocuments(ctx, i, "bill"),
+  getBill: (ctx, i) => trade.getTradeDocument(ctx, i, "bill"),
+
+  listCreditNotes: creditNotes.listCreditNotes,
+  getCreditNote: creditNotes.getCreditNote,
+
+  listPayments: payments.listPayments,
+  getPayment: payments.getPayment,
+
+  listExpenses: expenses.listExpenses,
+  getExpense: expenses.getExpense,
+
+  listJournalEntries: expenses.listJournalEntries,
+  getJournalEntry: expenses.getJournalEntry,
+
+  listBankAccounts: bank.listBankAccounts,
+  listBankTransactions: bank.listBankTransactions,
+  suggestBankMatches: bank.suggestBankMatches,
+
+  trialBalance: reports.trialBalance,
+  incomeStatement: reports.incomeStatement,
+  balanceSheet: reports.balanceSheet,
+  cashFlow: reports.cashFlow,
+  generalLedger: reports.generalLedger,
+  arAging: (ctx, i) => reports.aging(ctx, i, "receivable"),
+  apAging: (ctx, i) => reports.aging(ctx, i, "payable"),
+
+  listTaxPeriods: tax.listTaxPeriods,
+  getTaxReturn: tax.getTaxReturn,
+  listTaxFilings: tax.listTaxFilings,
+  listPeriods: tax.listPeriods,
+
+  listFxRates: misc.listFxRates,
+
+  listDimensions: dimensions.listDimensions,
+  listDimensionValues: dimensions.listDimensionValues,
+  dimensionProfitAndLoss: dimensions.dimensionProfitAndLoss,
+
+  listDocuments: documents.listDocuments,
+  getDocument: documents.getDocument,
+  getDocumentContent: documents.getDocumentContent,
+  listAuditLog: misc.listAuditLog,
+
+  getStatus: status.getStatus,
+  getEntityDoc: status.getEntityDoc,
+  listEntityDocVersions: status.listEntityDocVersions,
+};
+
+export const MUTATION_OPS: Record<string, MutationOp> = {
+  bootstrapOrganization: misc.bootstrapOrganization,
+  createApiKey: misc.createApiKey,
+  revokeApiKey: misc.revokeApiKey,
+
+  createEntity: entities.createEntity,
+  updateEntity: entities.updateEntity,
+
+  createAccount: accounts.createAccount,
+  updateAccount: accounts.updateAccount,
+  createTaxCode: accounts.createTaxCode,
+  updateTaxCode: accounts.updateTaxCode,
+
+  createParty: accounts.createParty,
+  updateParty: accounts.updateParty,
+
+  createInvoice: (ctx, i) => trade.createTradeDocument(ctx, i, "invoice"),
+  postInvoice: (ctx, i) => trade.postTradeDocumentOp(ctx, i, "invoice"),
+  voidInvoice: (ctx, i) => trade.voidTradeDocument(ctx, i, "invoice"),
+  createBill: (ctx, i) => trade.createTradeDocument(ctx, i, "bill"),
+  postBill: (ctx, i) => trade.postTradeDocumentOp(ctx, i, "bill"),
+  voidBill: (ctx, i) => trade.voidTradeDocument(ctx, i, "bill"),
+
+  createCreditNote: creditNotes.createCreditNote,
+  applyCreditNote: creditNotes.applyCreditNoteOp,
+
+  createPayment: payments.createPayment,
+  voidPayment: payments.voidPayment,
+
+  createExpense: expenses.createExpense,
+  voidExpense: expenses.voidExpense,
+
+  createJournalEntry: expenses.createJournalEntry,
+  voidJournalEntry: expenses.voidJournalEntry,
+
+  createBankAccount: bank.createBankAccount,
+  importBankTransactions: bank.importBankTransactions,
+  matchBankTransaction: bank.matchBankTransaction,
+  categorizeBankTransaction: bank.categorizeBankTransaction,
+  reconcileBankAccount: bank.reconcileBankAccount,
+
+  fileTaxReturn: tax.fileTaxReturn,
+  closePeriod: tax.closePeriod,
+  reopenPeriod: tax.reopenPeriod,
+
+  createFxRates: misc.createFxRates,
+
+  createDimensionAxis: dimensions.createDimensionAxis,
+  updateDimensionAxis: dimensions.updateDimensionAxis,
+  createDimensionValue: dimensions.createDimensionValue,
+  updateDimensionValue: dimensions.updateDimensionValue,
+
+  createDocument: documents.createDocument,
+  updateDocument: documents.updateDocument,
+  deleteDocument: documents.deleteDocument,
+
+  updateStatus: status.updateStatus,
+  updateEntityDoc: status.updateEntityDoc,
+};

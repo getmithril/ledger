@@ -1,0 +1,1192 @@
+#!/usr/bin/env node
+// End-to-end test against a live Ledger deployment.
+//
+// Runs two complete bookkeeping cycles — one US, one Swiss — over real HTTP,
+// asserting on the journal entries produced rather than on the documents that
+// produced them. Checking that an invoice came back with the right total proves
+// very little; checking that it debited receivables and credited revenue and
+// output tax by the exact amounts, and that the trial balance still nets to
+// zero afterwards, is what proves the books are right.
+//
+//   node scripts/e2e.mjs [base-url]
+//
+// Defaults to the CONVEX_SITE_URL in .env.local.
+
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const BASE = process.argv[2] ?? readSiteUrl();
+
+function readSiteUrl() {
+  const env = readFileSync(join(here, "..", ".env.local"), "utf8");
+  const m = /^CONVEX_SITE_URL=(.+)$/m.exec(env);
+  if (!m) throw new Error("No CONVEX_SITE_URL in .env.local — pass the base URL as an argument.");
+  return m[1].trim();
+}
+
+// ---------------------------------------------------------------- harness
+
+let passed = 0;
+const failures = [];
+let currentSection = "";
+
+function section(name) {
+  currentSection = name;
+  process.stdout.write(`\n\x1b[1m${name}\x1b[0m\n`);
+}
+
+function check(label, condition, detail) {
+  if (condition) {
+    passed++;
+    process.stdout.write(`  \x1b[32m✓\x1b[0m ${label}\n`);
+  } else {
+    failures.push({ section: currentSection, label, detail });
+    process.stdout.write(`  \x1b[31m✗ ${label}\x1b[0m\n`);
+    if (detail !== undefined) {
+      process.stdout.write(`      ${typeof detail === "string" ? detail : JSON.stringify(detail)}\n`);
+    }
+  }
+}
+
+function eq(label, actual, expected) {
+  check(label, actual === expected, actual === expected ? undefined : `expected ${expected}, got ${actual}`);
+}
+
+let apiKey = null;
+
+async function api(method, path, body, opts = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey && !opts.anonymous) headers.Authorization = `Bearer ${apiKey}`;
+  if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey;
+
+  const res = await fetch(BASE + path, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, body: json, headers: res.headers };
+}
+
+async function expectOk(label, method, path, body, opts) {
+  const r = await api(method, path, body, opts);
+  if (r.status >= 400) {
+    check(label, false, `${r.status} ${JSON.stringify(r.body.error ?? r.body)}`);
+    return null;
+  }
+  passed++;
+  process.stdout.write(`  \x1b[32m✓\x1b[0m ${label}\n`);
+  return r.body;
+}
+
+async function expectError(label, code, method, path, body) {
+  const r = await api(method, path, body);
+  const got = r.body?.error?.code;
+  check(
+    `${label} → ${code}`,
+    got === code,
+    got === code ? undefined : `got ${r.status} ${got ?? JSON.stringify(r.body).slice(0, 200)}`,
+  );
+  return r.body?.error;
+}
+
+/** Journal lines as a map of account code → net signed base amount. */
+function ledgerOf(entry) {
+  const out = {};
+  for (const l of entry.lines) out[l.account_code] = (out[l.account_code] ?? 0) + l.base_amount;
+  return out;
+}
+
+function assertLedger(label, entry, expected) {
+  if (!entry) return check(label, false, "no journal entry returned");
+  const actual = ledgerOf(entry);
+  const keys = new Set([...Object.keys(actual), ...Object.keys(expected)]);
+  const diffs = [];
+  for (const k of keys) {
+    if ((actual[k] ?? 0) !== (expected[k] ?? 0)) {
+      diffs.push(`${k}: expected ${expected[k] ?? 0}, got ${actual[k] ?? 0}`);
+    }
+  }
+  const sum = Object.values(actual).reduce((a, b) => a + b, 0);
+  if (sum !== 0) diffs.push(`entry does not balance: sums to ${sum}`);
+  check(label, diffs.length === 0, diffs.join("; "));
+}
+
+// ================================================================== run
+
+console.log(`\x1b[1mLedger end-to-end\x1b[0m  →  ${BASE}\n`);
+
+// ------------------------------------------------------- discovery & auth
+
+section("Discovery and authentication");
+
+const health = await expectOk("GET /v1/health", "GET", "/v1/health");
+eq("reports EU data residency", health?.data_residency?.startsWith("EU"), true);
+
+const discover = await expectOk("GET /v1/discover is public", "GET", "/v1/discover");
+check("discovery documents amount conventions", /minor units/.test(discover?.conventions?.amounts ?? ""));
+check("discovery lists endpoint groups", Object.keys(discover?.endpoints ?? {}).length >= 10);
+
+await expectError("unauthenticated entity list", "unauthorized", "GET", "/v1/entities");
+
+const org = await expectOk("POST /v1/bootstrap", "POST", "/v1/bootstrap", {
+  name: `E2E ${Date.now()}`,
+});
+apiKey = org?.api_key;
+check("bootstrap returns an API key", typeof apiKey === "string" && apiKey.startsWith("lk_live_"));
+
+{
+  const saved = apiKey;
+  apiKey = "lk_live_totallyinvalidkeyvalue000000000000000000";
+  await expectError("bad API key", "invalid_api_key", "GET", "/v1/entities");
+  apiKey = saved;
+}
+
+const jur = await expectOk("GET /v1/jurisdictions/CH", "GET", "/v1/jurisdictions/CH");
+eq("CH is a VAT system", jur?.tax_system, "vat");
+check("CH chart uses 3000s for revenue", jur?.chart_of_accounts?.some((a) => a.code === "3200" && a.type === "income"));
+const usJur = await expectOk("GET /v1/jurisdictions/US", "GET", "/v1/jurisdictions/US");
+check("US chart uses 4000s for revenue", usJur?.chart_of_accounts?.some((a) => a.code === "4000" && a.type === "income"));
+await expectError("unknown jurisdiction", "unsupported_jurisdiction", "GET", "/v1/jurisdictions/ZZ");
+
+// =================================================================== US
+
+section("US entity — setup");
+
+const us = await expectOk("create US entity (California)", "POST", "/v1/entities", {
+  name: "Halcyon Robotics Inc.",
+  jurisdiction: "US",
+  subdivision: "CA",
+  tax_id: "94-3217831",
+  tax_filing_frequency: "quarterly",
+  external_id: `us-${Date.now()}`,
+});
+const US = us?.id;
+eq("functional currency defaults to USD", us?.functional_currency, "USD");
+check("seeded a chart of accounts", (us?.seeded?.accounts ?? 0) > 30);
+
+await expectError("invalid EIN rejected", "invalid_field", "POST", "/v1/entities", {
+  name: "Bad EIN", jurisdiction: "US", tax_id: "not-an-ein",
+});
+await expectError("invalid state rejected", "invalid_field", "POST", "/v1/entities", {
+  name: "Bad state", jurisdiction: "US", subdivision: "XX",
+});
+
+const usAccounts = await expectOk("list US chart of accounts", "GET", `/v1/entities/${US}/accounts?limit=200`);
+const usByCode = Object.fromEntries((usAccounts?.data ?? []).map((a) => [a.code, a]));
+eq("1200 is Accounts Receivable", usByCode["1200"]?.role, "accounts_receivable");
+eq("2200 is Sales Tax Payable", usByCode["2200"]?.role, "tax_output");
+check("US chart has no recoverable input-tax account", !(usAccounts?.data ?? []).some((a) => a.role === "tax_input"));
+
+const usTaxCodes = await expectOk("list US tax codes", "GET", `/v1/entities/${US}/tax-codes`);
+const caSales = (usTaxCodes?.data ?? []).find((t) => t.code === "CA-SALES");
+eq("California state rate is 7.25%", caSales?.rate_bp, 725);
+const purchaseTax = (usTaxCodes?.data ?? []).find((t) => t.code === "PURCHASE-TAX");
+eq("US purchase tax is not reclaimable", purchaseTax?.reclaimable, false);
+
+// A real business would use its combined destination rate, not the state one.
+const combined = await expectOk("add a combined local rate", "POST", `/v1/entities/${US}/tax-codes`, {
+  code: "CA-SF-SALES",
+  name: "San Francisco combined sales tax",
+  rate_bp: 863,
+  kind: "sales_tax",
+  applies_to: "sales",
+});
+eq("combined rate stored as 8.63%", combined?.rate_percent, 8.63);
+
+section("US entity — sales cycle");
+
+await expectOk("create customer", "POST", `/v1/entities/${US}/parties`, {
+  name: "Northwind Traders LLC",
+  kind: "customer",
+  email: "ap@northwind.example",
+  payment_terms_days: 30,
+  external_id: "cust-northwind",
+});
+
+// Dry run first — the same call, but nothing may survive it.
+const dry = await expectOk(
+  "dry-run an invoice",
+  "POST",
+  `/v1/entities/${US}/invoices?dry_run=true`,
+  {
+    customer: "Northwind Traders LLC",
+    issue_date: "2025-01-15",
+    lines: [{ account: "4000", amount: 1_000_000, tax_code: "CA-SF-SALES", description: "Model X arm" }],
+  },
+);
+eq("dry run reports applied:false", dry?.applied, false);
+eq("dry run computed the tax", dry?.result?.tax_total, 86_300);
+const afterDry = await api("GET", `/v1/entities/${US}/invoices`);
+eq("dry run wrote nothing", afterDry.body?.data?.length, 0);
+
+const inv1 = await expectOk("raise invoice INV-0001", "POST", `/v1/entities/${US}/invoices`, {
+  customer: "Northwind Traders LLC",
+  issue_date: "2025-01-15",
+  due_date: "2025-02-14",
+  memo: "January delivery",
+  lines: [
+    { account: "4000", amount: 1_000_000, tax_code: "CA-SF-SALES", description: "Model X arm" },
+    { account: "4100", amount: 200_000, tax_code: "NON-TAXABLE", description: "Installation labour (exempt)" },
+  ],
+});
+eq("invoice numbered automatically", inv1?.number, "INV-0001");
+eq("subtotal", inv1?.subtotal, 1_200_000);
+eq("tax charged only on the taxable line", inv1?.tax_total, 86_300);
+eq("total", inv1?.total, 1_286_300);
+assertLedger("invoice posts AR / revenue / sales tax payable", inv1?.journal_entry, {
+  1200: 1_286_300,   // DR receivable, gross
+  4000: -1_000_000,  // CR product revenue, net
+  4100: -200_000,    // CR service revenue, exempt
+  2200: -86_300,     // CR sales tax collected
+});
+
+// Ids that come back out must go back in. An internal document id that escapes
+// the API looks usable and resolves nowhere, which is the worst of both.
+const invCustomerId = inv1?.customer?.id;
+check("invoice returns a public customer id", /^pty_/.test(invCustomerId ?? ""), invCustomerId);
+const roundTrip = await expectOk(
+  "that id resolves back to the customer",
+  "GET",
+  `/v1/entities/${US}/parties/${invCustomerId}`,
+);
+eq("and it is the right one", roundTrip?.name, "Northwind Traders LLC");
+check(
+  "journal lines expose no internal ids",
+  (inv1?.journal_entry?.lines ?? []).every((l) => !("account_id" in l) && /^\d/.test(l.account_code)),
+);
+
+section("US entity — draft invoices");
+
+const draft = await expectOk("create a draft invoice", "POST", `/v1/entities/${US}/invoices`, {
+  customer: "Northwind Traders LLC",
+  status: "draft",
+  issue_date: "2025-01-25",
+  lines: [{ account: "4000", amount: 250_000, tax_code: "CA-SF-SALES", description: "Prototype build" }],
+});
+eq("status is draft", draft?.status, "draft");
+eq("a draft has no journal entry", draft?.journal_entry, null);
+eq("tax is still computed on a draft", draft?.tax_total, 21_575);
+eq("a draft owes nothing yet", draft?.amount_due, 0);
+
+const tbDraft = await expectOk("trial balance while it is a draft", "GET", `/v1/entities/${US}/reports/trial-balance?as_of=2025-01-31`);
+const arRow = (tbDraft?.rows ?? []).find((r) => r.account_code === "1200");
+eq("a draft is not in receivables", arRow?.balance, 1_286_300); // invoice 1 only
+
+const agingDraft = await expectOk("AR aging while it is a draft", "GET", `/v1/entities/${US}/reports/ar-aging?as_of=2025-01-31`);
+check(
+  "a draft does not appear on the aging report",
+  !JSON.stringify(agingDraft?.parties ?? []).includes(draft?.id),
+);
+
+await expectError(
+  "paying a draft",
+  "document_not_open",
+  "POST",
+  `/v1/entities/${US}/payments`,
+  {
+    direction: "received", date: "2025-01-26", amount: 271_575, account: "1010",
+    allocations: [{ invoice: draft?.id, amount: 271_575 }],
+  },
+);
+
+const postedDraft = await expectOk("post the draft", "POST", `/v1/entities/${US}/invoices/${draft?.id}/post`, {});
+eq("it is now open", postedDraft?.status, "open");
+eq("and owes its full total", postedDraft?.amount_due, 271_575);
+assertLedger("posting a draft hits the ledger with the same figures", postedDraft?.journal_entry, {
+  1200: 271_575,
+  4000: -250_000,
+  2200: -21_575,
+});
+eq("the entry is dated from the invoice, not from today", postedDraft?.journal_entry?.date, "2025-01-25");
+
+await expectError("posting it twice", "already_posted", "POST", `/v1/entities/${US}/invoices/${draft?.id}/post`, {});
+
+const tbBeforeVoid = await api("GET", `/v1/entities/${US}/reports/trial-balance?as_of=2025-12-31`);
+const arBeforeVoid = (tbBeforeVoid.body?.rows ?? []).find((r) => r.account_code === "1200")?.balance;
+
+const voided = await expectOk("void it", "POST", `/v1/entities/${US}/invoices/${draft?.id}/void`, {
+  reason: "Customer cancelled before delivery",
+});
+eq("invoice is void", voided?.status, "void");
+assertLedger("voiding posts the mirror image", voided?.reversal_journal_entry, {
+  1200: -271_575,
+  4000: 250_000,
+  2200: 21_575,
+});
+
+// A void must NET to zero, not to the negative of the original. Marking the
+// original's lines void *and* posting a reversal would remove it twice.
+const tbAfterVoid = await expectOk("trial balance after the void", "GET", `/v1/entities/${US}/reports/trial-balance?as_of=2025-12-31`);
+const arAfterVoid = (tbAfterVoid?.rows ?? []).find((r) => r.account_code === "1200")?.balance;
+eq("the void nets to zero rather than double-reversing", arAfterVoid, arBeforeVoid - 271_575);
+eq("and the books still balance", tbAfterVoid?.totals?.balanced, true);
+
+section("US entity — purchases (non-recoverable sales tax)");
+
+const bill1 = await expectOk("record a vendor bill with sales tax", "POST", `/v1/entities/${US}/bills`, {
+  vendor: "Bay Area Components",
+  create_party_if_missing: true,
+  issue_date: "2025-01-20",
+  lines: [
+    { account: "5000", net_amount: 400_000, tax_amount: 34_500, tax_code: "PURCHASE-TAX", description: "Servos" },
+  ],
+});
+eq("bill total includes the tax", bill1?.total, 434_500);
+assertLedger("US purchase tax is capitalized into the cost, not recovered", bill1?.journal_entry, {
+  5000: 434_500,   // DR cost of goods sold — tax included, because it is a cost
+  2000: -434_500,  // CR accounts payable
+});
+
+section("US entity — money");
+
+const pay1 = await expectOk("receive payment against the invoice", "POST", `/v1/entities/${US}/payments`, {
+  direction: "received",
+  date: "2025-02-10",
+  amount: 1_286_300,
+  account: "1010",
+  allocations: [{ invoice: "INV-0001", amount: 1_286_300 }],
+  method: "ach",
+});
+eq("invoice marked paid", pay1?.settled?.[0]?.status, "paid");
+eq("nothing left outstanding", pay1?.settled?.[0]?.amount_due, 0);
+assertLedger("payment debits bank, credits receivable", pay1?.journal_entry, {
+  1010: 1_286_300,
+  1200: -1_286_300,
+});
+
+await expectError(
+  "over-allocating a payment",
+  "overallocated",
+  "POST",
+  `/v1/entities/${US}/payments`,
+  {
+    direction: "received", date: "2025-02-11", amount: 500_000, account: "1010",
+    allocations: [{ invoice: "INV-0001", amount: 500_000 }],
+  },
+);
+
+await expectOk("record a card expense", "POST", `/v1/entities/${US}/expenses`, {
+  date: "2025-02-03",
+  vendor: "Cloudscale Inc",
+  create_party_if_missing: true,
+  paid_from: "2100",
+  lines: [{ account: "6300", amount: 45_000, description: "Compute for February" }],
+});
+
+section("US entity — bank feed");
+
+const bank = await expectOk("register a bank account", "POST", `/v1/entities/${US}/bank-accounts`, {
+  name: "Operating checking",
+  account: "1010",
+  institution: "Mercury",
+});
+
+const inv2 = await expectOk("raise a second invoice", "POST", `/v1/entities/${US}/invoices`, {
+  customer: "Northwind Traders LLC",
+  issue_date: "2025-02-01",
+  due_date: "2025-03-03",
+  lines: [{ account: "4000", amount: 500_000, tax_code: "CA-SF-SALES" }],
+});
+
+const imported = await expectOk("import statement lines", "POST", `/v1/entities/${US}/bank-transactions`, {
+  bank_account: bank?.id,
+  transactions: [
+    { date: "2025-03-01", amount: 543_150, description: `ACH CREDIT NORTHWIND TRADERS ${inv2?.number}`, external_id: "btx-1" },
+    { date: "2025-03-04", amount: -12_500, description: "MONTHLY SERVICE CHARGE", external_id: "btx-2" },
+  ],
+});
+eq("two lines imported", imported?.imported, 2);
+
+const reimport = await expectOk("re-import the same statement", "POST", `/v1/entities/${US}/bank-transactions`, {
+  bank_account: bank?.id,
+  transactions: [
+    { date: "2025-03-01", amount: 543_150, description: `ACH CREDIT NORTHWIND TRADERS ${inv2?.number}`, external_id: "btx-1" },
+  ],
+});
+eq("re-import deduplicates rather than double-counting", reimport?.skipped, 1);
+
+const unmatched = await expectOk("list unmatched lines", "GET", `/v1/entities/${US}/bank-transactions?status=unmatched`);
+const credit = (unmatched?.data ?? []).find((t) => t.amount > 0);
+const debit = (unmatched?.data ?? []).find((t) => t.amount < 0);
+
+const suggest = await expectOk(
+  "ask what the credit settles",
+  "GET",
+  `/v1/entities/${US}/bank-transactions/${credit?.id}/suggest`,
+);
+eq("top suggestion is the second invoice", suggest?.suggestions?.[0]?.number, inv2?.number);
+check(
+  "suggestion explains itself",
+  (suggest?.suggestions?.[0]?.reasons ?? []).some((r) => /invoice number/.test(r)),
+  suggest?.suggestions?.[0]?.reasons,
+);
+
+const matched = await expectOk(
+  "match it",
+  "POST",
+  `/v1/entities/${US}/bank-transactions/${credit?.id}/match`,
+  { invoice: inv2?.id },
+);
+eq("second invoice now paid", matched?.settled?.status, "paid");
+
+const categorized = await expectOk(
+  "categorize the bank charge",
+  "POST",
+  `/v1/entities/${US}/bank-transactions/${debit?.id}/categorize`,
+  { account: "role:bank_fees" },
+);
+assertLedger("bank charge books to fees", categorized?.journal_entry, {
+  6050: 12_500,
+  1010: -12_500,
+});
+
+const recon = await expectOk("reconcile the account", "POST", `/v1/entities/${US}/reconciliations`, {
+  bank_account: bank?.id,
+  statement_date: "2025-03-31",
+  statement_balance: 1_286_300 + 543_150 - 12_500,
+});
+eq("bank reconciles exactly", recon?.status, "balanced");
+
+section("US entity — reports and sales tax return");
+
+const tb = await expectOk("trial balance", "GET", `/v1/entities/${US}/reports/trial-balance?as_of=2025-03-31`);
+eq("trial balance balances", tb?.totals?.balanced, true);
+
+const pnl = await expectOk("profit & loss for Q1", "GET", `/v1/entities/${US}/reports/income-statement?period=2025-Q1`);
+const revenueSection = pnl?.sections?.find((s) => s.key === "revenue");
+eq("revenue for the quarter", revenueSection?.total, 1_700_000);
+
+const bs = await expectOk("balance sheet", "GET", `/v1/entities/${US}/reports/balance-sheet?as_of=2025-03-31`);
+eq("balance sheet balances", bs?.check?.balanced, true);
+
+await expectOk("cash flow", "GET", `/v1/entities/${US}/reports/cash-flow?period=2025-Q1`);
+const arAging = await expectOk("AR aging", "GET", `/v1/entities/${US}/reports/ar-aging?as_of=2025-03-31`);
+eq("nothing outstanding after both invoices paid", arAging?.totals?.total, 0);
+
+const gl = await expectOk("general ledger for one account", "GET", `/v1/entities/${US}/reports/general-ledger?period=2025-Q1&account=1200`);
+eq("receivables end the quarter at zero", gl?.closing_balance, 0);
+
+const usReturn = await expectOk("sales tax return for Q1", "GET", `/v1/entities/${US}/tax/returns/2025-Q1`);
+const usBox = Object.fromEntries((usReturn?.boxes ?? []).map((b) => [b.code, b.amount]));
+eq("gross sales", usBox.gross_sales, 1_700_000);
+eq("exempt sales excluded from taxable", usBox.nontaxable_sales, 200_000);
+eq("taxable sales", usBox.taxable_sales, 1_500_000);
+eq("tax collected = 8.63% of taxable", usBox.tax_collected, 129_450);
+eq("net due matches tax collected", usReturn?.net_payable, 129_450);
+
+const filed = await expectOk("file it", "POST", `/v1/entities/${US}/tax/returns/2025-Q1/file`, {
+  reference: "CDTFA-2025Q1-88213",
+});
+eq("filing recorded", filed?.status, "filed");
+
+section("US entity — close and locking");
+
+const closed = await expectOk("close January", "POST", `/v1/entities/${US}/periods/2025-01/close`, {
+  note: "Reviewed and signed off.",
+});
+eq("period closed", closed?.status, "closed");
+
+const lockErr = await expectError(
+  "posting into a closed period",
+  "period_closed",
+  "POST",
+  `/v1/entities/${US}/journal-entries`,
+  {
+    date: "2025-01-31",
+    memo: "Late accrual",
+    lines: [{ account: "6200", debit: 50_000 }, { account: "2400", credit: 50_000 }],
+  },
+);
+check("the lock error says how to unlock it", /reopen/.test(lockErr?.hint ?? ""), lockErr?.hint);
+
+await expectOk("reopen January", "POST", `/v1/entities/${US}/periods/2025-01/reopen`, { reason: "Missed accrual" });
+await expectOk("the same entry now posts", "POST", `/v1/entities/${US}/journal-entries`, {
+  date: "2025-01-31",
+  memo: "Late accrual",
+  lines: [{ account: "6200", debit: 50_000 }, { account: "2400", credit: 50_000 }],
+});
+
+// =================================================================== CH
+
+section("Swiss entity — setup");
+
+const ch = await expectOk("create Swiss entity (Zürich)", "POST", "/v1/entities", {
+  name: "Alpenwerk GmbH",
+  jurisdiction: "CH",
+  subdivision: "ZH",
+  tax_id: "CHE-123.456.788 MWST",
+  tax_filing_frequency: "quarterly",
+  tax_scheme: "effective",
+});
+const CH = ch?.id;
+eq("functional currency defaults to CHF", ch?.functional_currency, "CHF");
+
+await expectError("invalid UID check digit rejected", "invalid_field", "POST", "/v1/entities", {
+  name: "Bad UID", jurisdiction: "CH", tax_id: "CHE-123.456.789",
+});
+
+const chAccounts = await expectOk("list Swiss chart", "GET", `/v1/entities/${CH}/accounts?limit=200`);
+const chByCode = Object.fromEntries((chAccounts?.data ?? []).map((a) => [a.code, a]));
+eq("1100 Debitoren is receivables", chByCode["1100"]?.role, "accounts_receivable");
+eq("1170 Vorsteuer is recoverable input tax", chByCode["1170"]?.role, "tax_input");
+eq("2200 is output MWST", chByCode["2200"]?.role, "tax_output");
+eq("3200 Handelserlöse is the sales account", chByCode["3200"]?.role, "sales");
+check("Swiss accounts are labelled in German", /Debitoren/.test(chByCode["1100"]?.name ?? ""));
+
+section("Swiss entity — the same role, a different account number");
+
+// The point of the whole jurisdiction abstraction: identical calls, no account
+// numbers anywhere, correct on both charts of accounts.
+const usRole = await expectOk("US: resolve role:accounts_receivable", "GET", `/v1/entities/${US}/accounts/role:accounts_receivable`);
+const chRole = await expectOk("CH: resolve role:accounts_receivable", "GET", `/v1/entities/${CH}/accounts/role:accounts_receivable`);
+eq("US receivables is account 1200", usRole?.code, "1200");
+eq("CH receivables is account 1100", chRole?.code, "1100");
+
+section("Swiss entity — VAT sales");
+
+const chInv = await expectOk("raise a Swiss invoice at 8.1%", "POST", `/v1/entities/${CH}/invoices`, {
+  customer: "Bergbahnen Davos AG",
+  create_party_if_missing: true,
+  issue_date: "2025-02-10",
+  lines: [{ account: "role:sales", amount: 1_000_000, tax_code: "MWST-81", description: "Steuergerät" }],
+});
+eq("MWST at 8.1% of 10 000.00", chInv?.tax_total, 81_000);
+assertLedger("Swiss invoice posts to the Swiss chart", chInv?.journal_entry, {
+  1100: 1_081_000,
+  3200: -1_000_000,
+  2200: -81_000,
+});
+
+const chExport = await expectOk("raise an export invoice", "POST", `/v1/entities/${CH}/invoices`, {
+  customer: "Bergbahnen Davos AG",
+  issue_date: "2025-02-20",
+  lines: [{ account: "3400", amount: 400_000, tax_code: "MWST-EXPORT", description: "Lieferung nach Deutschland" }],
+});
+eq("exports carry no MWST", chExport?.tax_total, 0);
+
+const chIncl = await expectOk("tax-inclusive invoice", "POST", `/v1/entities/${CH}/invoices`, {
+  customer: "Bergbahnen Davos AG",
+  issue_date: "2025-03-05",
+  tax_inclusive: true,
+  lines: [{ account: "role:sales", amount: 108_100, tax_code: "MWST-81" }],
+});
+eq("tax extracted from a gross price", chIncl?.tax_total, 8_100);
+eq("net backed out correctly", chIncl?.subtotal, 100_000);
+
+section("Swiss entity — VAT purchases (recoverable, unlike the US)");
+
+const chBill = await expectOk("vendor bill with input MWST on materials", "POST", `/v1/entities/${CH}/bills`, {
+  vendor: "Zulieferer Meier AG",
+  create_party_if_missing: true,
+  issue_date: "2025-02-12",
+  lines: [{ account: "4200", amount: 200_000, tax_code: "VST-81-MAT", description: "Rohmaterial" }],
+});
+assertLedger("input tax is an ASSET here — the exact opposite of the US bill above", chBill?.journal_entry, {
+  4200: 200_000,   // DR expense, NET only
+  1170: 16_200,    // DR recoverable Vorsteuer
+  2000: -216_200,  // CR Kreditoren, gross
+});
+
+const chCapex = await expectOk("capital purchase uses the other input box", "POST", `/v1/entities/${CH}/bills`, {
+  vendor: "Zulieferer Meier AG",
+  issue_date: "2025-02-25",
+  lines: [{ account: "1520", amount: 500_000, tax_code: "VST-81-INV", description: "Serverhardware" }],
+});
+assertLedger("capex input tax hits 1171, not 1170", chCapex?.journal_entry, {
+  1520: 500_000,
+  1171: 40_500,
+  2000: -540_500,
+});
+
+const chReverse = await expectOk("reverse-charge service from abroad", "POST", `/v1/entities/${CH}/bills`, {
+  vendor: "Foreign SaaS Ltd",
+  create_party_if_missing: true,
+  issue_date: "2025-03-10",
+  lines: [{ account: "6570", amount: 100_000, tax_code: "MWST-BEZUG", description: "Cloud-Dienstleistung" }],
+});
+assertLedger("Bezugsteuer is owed and reclaimed at once; the vendor is owed only the net", chReverse?.journal_entry, {
+  6570: 100_000,   // DR expense, net
+  2200: -8_100,    // CR tax owed to the ESTV
+  1170: 8_100,     // DR tax reclaimed
+  2000: -100_000,  // CR vendor, net only
+});
+
+section("Swiss entity — multi-currency");
+
+await expectOk("post a EUR/CHF rate", "POST", `/v1/entities/${CH}/fx-rates`, {
+  date: "2025-03-01",
+  base: "EUR",
+  quote: "CHF",
+  rate: 95_500_000, // 0.955 CHF per EUR
+  source: "ECB",
+});
+
+const eurInv = await expectOk("invoice in EUR on CHF books", "POST", `/v1/entities/${CH}/invoices`, {
+  customer: "Bergbahnen Davos AG",
+  issue_date: "2025-03-15",
+  currency: "EUR",
+  lines: [{ account: "3400", amount: 100_000, tax_code: "MWST-EXPORT", description: "Export invoiced in EUR" }],
+});
+eq("document keeps its own currency", eurInv?.currency, "EUR");
+assertLedger("but the ledger is kept in CHF at the posted rate", eurInv?.journal_entry, {
+  1100: 95_500,
+  3400: -95_500,
+});
+
+const missingRate = await expectError(
+  "an unknown currency pair",
+  "missing_fx_rate",
+  "POST",
+  `/v1/entities/${CH}/invoices`,
+  {
+    customer: "Bergbahnen Davos AG",
+    issue_date: "2025-03-15",
+    currency: "JPY",
+    lines: [{ account: "3400", amount: 100_000 }],
+  },
+);
+check("the FX error tells you how to fix it", /fx-rates/.test(missingRate?.hint ?? ""), missingRate?.hint);
+
+section("Swiss entity — credit note");
+
+const cn = await expectOk("credit part of the first invoice", "POST", `/v1/entities/${CH}/credit-notes`, {
+  direction: "customer",
+  party: "Bergbahnen Davos AG",
+  date: "2025-03-20",
+  reason: "Teilrückgabe",
+  lines: [{ account: "role:sales", amount: 200_000, tax_code: "MWST-81" }],
+  apply_to: [{ invoice: chInv?.id }],
+});
+assertLedger("credit note reverses revenue and output tax", cn?.journal_entry, {
+  3200: 200_000,
+  2200: 16_200,
+  1100: -216_200,
+});
+eq("applied against the invoice", cn?.applied?.[0]?.amount_applied, 216_200);
+
+section("Swiss entity — MWST-Abrechnung");
+
+const chReturn = await expectOk("MWST return for Q1 2025", "GET", `/v1/entities/${CH}/tax/returns/2025-Q1`);
+const box = Object.fromEntries((chReturn?.boxes ?? []).map((b) => [b.code, b.amount]));
+
+check("form is the Swiss one", /MWST-Abrechnung/.test(chReturn?.form ?? ""), chReturn?.form);
+// Turnover: 10 000 + 4 000 export + 1 000 inclusive + 955 EUR export − 2 000 credit
+eq("200 total turnover", box["200"], 1_000_000 + 400_000 + 100_000 + 95_500 - 200_000);
+eq("220 exempt exports", box["220"], 400_000 + 95_500);
+eq("299 taxable turnover", box["299"], 1_000_000 + 100_000 - 200_000);
+eq("301 normal-rate turnover", box["301"], 1_000_000 + 100_000 - 200_000);
+eq("302 normal-rate tax", box["302"], 81_000 + 8_100 - 16_200);
+eq("382 reverse-charge tax", box["382"], 8_100);
+eq("399 total tax due", box["399"], 81_000 + 8_100 - 16_200 + 8_100);
+eq("400 input tax on materials and services", box["400"], 16_200 + 8_100);
+eq("405 input tax on investments", box["405"], 40_500);
+eq("479 total input tax", box["479"], 16_200 + 8_100 + 40_500);
+// Output tax exceeds input tax this quarter, so the ESTV is owed (Ziffer 500).
+check("net position lands in the payable box", (chReturn?.boxes ?? []).some((b) => b.code === "500"));
+eq(
+  "net payable",
+  chReturn?.net_payable,
+  81_000 + 8_100 - 16_200 + 8_100 - (16_200 + 8_100 + 40_500),
+);
+
+const chTb = await expectOk("Swiss trial balance", "GET", `/v1/entities/${CH}/reports/trial-balance?as_of=2025-03-31`);
+eq("Swiss ledger balances", chTb?.totals?.balanced, true);
+const chBs = await expectOk("Swiss balance sheet", "GET", `/v1/entities/${CH}/reports/balance-sheet?as_of=2025-03-31`);
+eq("Swiss balance sheet balances", chBs?.check?.balanced, true);
+const chPnl = await expectOk("Erfolgsrechnung", "GET", `/v1/entities/${CH}/reports/income-statement?period=2025-Q1`);
+eq("report title is localized", chPnl?.title, "Erfolgsrechnung");
+
+// ------------------------------------------------------- agent context
+
+section("Agent context — status and to-dos");
+
+const status0 = await expectOk("read the seeded status", "GET", `/v1/entities/${CH}/status`);
+check("a fresh entity already has a briefing", (status0?.summary ?? "").length > 0);
+
+const status1 = await expectOk("write summary and open two to-dos", "PUT", `/v1/entities/${CH}/status`, {
+  summary:
+    "Q1 booked through 2025-03-31. MWST return computed but not filed — waiting on the March bank statement " +
+    "to confirm two unmatched card charges. Next session: file Q1, then start April.",
+  todos: [
+    { description: "Bitte den Kontoauszug März 2025 senden.", category: "document", priority: "high", due_date: "2025-04-15" },
+    { description: "Was war die Zahlung von CHF 1'250 am 14.03.?", category: "answer" },
+  ],
+});
+eq("two to-dos opened", status1?.counts?.open, 2);
+eq("summary stored", status1?.summary?.startsWith("Q1 booked"), true);
+
+const todoId = status1?.todos?.find((t) => t.category === "document")?.id;
+const status2 = await expectOk("resolve one, add another, in one call", "PUT", `/v1/entities/${CH}/status`, {
+  summary: "March statement received and reconciled. One open question remains on the 14.03 payment.",
+  resolve: [todoId],
+  todos: [{ description: "Freigabe für die Q1-MWST-Abrechnung.", category: "approval" }],
+});
+eq("one resolved, two still open", status2?.counts?.open, 2);
+eq("one resolved recorded", status2?.counts?.resolved, 1);
+check(
+  "resolved to-do is not returned by default",
+  !(status2?.todos ?? []).some((t) => t.id === todoId),
+);
+const withResolved = await expectOk("resolved to-dos on request", "GET", `/v1/entities/${CH}/status?include_resolved=true`);
+check("resolved to-do is still there", (withResolved?.todos ?? []).some((t) => t.id === todoId));
+
+await expectError("updating a to-do that does not exist", "not_found", "PUT", `/v1/entities/${CH}/status`, {
+  todos: [{ id: "todo_nonexistent000000", status: "resolved" }],
+});
+
+section("Agent context — entity.md");
+
+const doc0 = await expectOk("read the seeded entity.md", "GET", `/v1/entities/${CH}/entity-doc`);
+eq("starts at version 1", doc0?.version, 1);
+check("seeded with a skeleton", /## Booking conventions/.test(doc0?.content ?? ""));
+
+const doc1 = await expectOk("append under a heading", "PUT", `/v1/entities/${CH}/entity-doc`, {
+  section: "Learnings",
+  append:
+    "- Zulieferer Meier AG invoices are always tax-inclusive; book with `tax_inclusive: true`.\n" +
+    "- Foreign SaaS Ltd is a reverse-charge supplier (MWST-BEZUG), not a normal Vorsteuer one.",
+  change_note: "Vendor quirks found while booking Q1.",
+});
+eq("version incremented", doc1?.version, 2);
+check("appended under the right heading", /## Learnings[\s\S]*Zulieferer Meier/.test(doc1?.content ?? ""));
+check("existing sections untouched", /## Booking conventions/.test(doc1?.content ?? ""));
+
+const doc2 = await expectOk("append to a heading that does not exist yet", "PUT", `/v1/entities/${CH}/entity-doc`, {
+  section: "Payroll",
+  append: "- No employees yet; the two founders take dividends.",
+});
+check("new heading created at the end", /## Payroll\n\n- No employees/.test(doc2?.content ?? ""));
+check("earlier learnings survived", /Zulieferer Meier/.test(doc2?.content ?? ""));
+
+await expectError("stale optimistic lock", "conflict", "PUT", `/v1/entities/${CH}/entity-doc`, {
+  content: "clobbered",
+  expected_version: 1,
+});
+
+const versions = await expectOk("version history", "GET", `/v1/entities/${CH}/entity-doc/versions`);
+eq("two prior versions kept", versions?.data?.length, 2);
+
+// ------------------------------------------------------- agent ergonomics
+
+section("Agent ergonomics");
+
+const overview = await expectOk("overview", "GET", `/v1/entities/${CH}/overview`);
+check("overview surfaces the carry-over status", /March statement received/.test(overview?.status_summary ?? ""));
+check("overview flags open client requests", (overview?.attention ?? []).some((a) => /request/.test(a)));
+
+const idem = `e2e-${Date.now()}`;
+const first = await api("POST", `/v1/entities/${US}/parties`, { name: "Idempotent Co", kind: "customer" }, { idempotencyKey: idem });
+const second = await api("POST", `/v1/entities/${US}/parties`, { name: "Idempotent Co", kind: "customer" }, { idempotencyKey: idem });
+eq("retry returns the original resource", second.body?.id, first.body?.id);
+eq("retry is flagged as a replay", second.headers.get("Idempotency-Replayed"), "true");
+
+const conflict = await api(
+  "POST",
+  `/v1/entities/${US}/parties`,
+  { name: "Different Co", kind: "customer" },
+  { idempotencyKey: idem },
+);
+eq("same key, different body is rejected", conflict.body?.error?.code, "idempotency_conflict");
+
+const unbalanced = await expectError(
+  "an unbalanced journal entry",
+  "unbalanced_entry",
+  "POST",
+  `/v1/entities/${US}/journal-entries`,
+  {
+    date: "2025-04-01",
+    lines: [{ account: "6200", debit: 100_000 }, { account: "2400", credit: 90_000 }],
+  },
+);
+eq("the error states the difference", unbalanced?.details?.difference, 10_000);
+
+const typo = await expectError(
+  "a misspelled field",
+  "invalid_field",
+  "POST",
+  `/v1/entities/${US}/invoices`,
+  { custmer: "Northwind Traders LLC", lines: [{ account: "4000", amount: 1000 }] },
+);
+check("it suggests the right field name", /customer/.test(typo?.hint ?? ""), typo?.hint);
+
+const badAccount = await expectError(
+  "an account that does not exist",
+  "account_not_found",
+  "POST",
+  `/v1/entities/${US}/journal-entries`,
+  {
+    date: "2025-04-01",
+    lines: [{ account: "9999", debit: 1000 }, { account: "1010", credit: 1000 }],
+  },
+);
+check("it points at the account list", /accounts/.test(badAccount?.hint ?? ""), badAccount?.hint);
+
+const floatAmount = await expectError(
+  "a decimal amount",
+  "invalid_field",
+  "POST",
+  `/v1/entities/${US}/invoices`,
+  { customer: "Northwind Traders LLC", lines: [{ account: "4000", amount: 19.99 }] },
+);
+check("it explains minor units with an example", /19\.99 USD is 1999/.test(floatAmount?.hint ?? ""), floatAmount?.hint);
+
+const wrongSide = await expectError(
+  "a purchase tax code on a sales invoice",
+  "invalid_field",
+  "POST",
+  `/v1/entities/${CH}/invoices`,
+  {
+    customer: "Bergbahnen Davos AG",
+    lines: [{ account: "role:sales", amount: 100_000, tax_code: "VST-81-MAT" }],
+  },
+);
+check("it names the right filter to find a valid code", /applies_to=sales/.test(wrongSide?.hint ?? ""), wrongSide?.hint);
+
+const methodErr = await api("DELETE", `/v1/entities/${US}/invoices`);
+eq("wrong method returns 405", methodErr.status, 405);
+check("405 lists what is allowed", (methodErr.body?.error?.details?.allowed ?? []).includes("POST"));
+
+const notFound = await api("GET", `/v1/entities/${US}/invoces`);
+eq("unknown path returns 404", notFound.status, 404);
+check(
+  "404 suggests real routes",
+  (notFound.body?.error?.details?.did_you_mean ?? []).some((s) => /invoices/.test(s)),
+);
+
+const crossTenant = await api("GET", `/v1/entities/${US}/invoices`, undefined, { anonymous: false });
+check("own entity is readable", crossTenant.status === 200);
+
+// A second organization must not see the first one's books.
+const org2 = await api("POST", "/v1/bootstrap", { name: `E2E other ${Date.now()}` }, { anonymous: true });
+{
+  const saved = apiKey;
+  apiKey = org2.body?.api_key;
+  const leak = await api("GET", `/v1/entities/${US}`);
+  eq("another organization gets 404, not 403", leak.status, 404);
+  eq("and cannot tell the entity exists", leak.body?.error?.code, "entity_not_found");
+  apiKey = saved;
+}
+
+// ------------------------------------------------------------- dimensions
+
+section("Dimensions");
+
+await expectError(
+  "tagging a line before any axis exists",
+  "not_found",
+  "POST",
+  `/v1/entities/${US}/journal-entries`,
+  {
+    date: "2025-04-02",
+    lines: [
+      { account: "6200", debit: 10_000, dimensions: { cost_center: "eng" } },
+      { account: "2400", credit: 10_000 },
+    ],
+  },
+);
+
+const axis = await expectOk("define a cost-centre axis with its values", "POST", `/v1/entities/${US}/dimensions`, {
+  key: "cost_center",
+  name: "Cost centre",
+  values: [
+    { code: "eng", name: "Engineering", owner: "Dana" },
+    { code: "sales", name: "Sales", owner: "Ravi" },
+  ],
+});
+eq("axis created", axis?.key, "cost_center");
+eq("two values created alongside it", axis?.values?.length, 2);
+eq("values are closed by default", axis?.allow_ad_hoc_values, false);
+
+const badValue = await expectError(
+  "a mistyped cost centre",
+  "not_found",
+  "POST",
+  `/v1/entities/${US}/journal-entries`,
+  {
+    date: "2025-04-02",
+    lines: [
+      { account: "6200", debit: 10_000, dimensions: { cost_center: "enginering" } },
+      { account: "2400", credit: 10_000 },
+    ],
+  },
+);
+check("it lists the values that do exist", (badValue?.details?.valid_values ?? []).includes("eng"), badValue?.hint);
+
+await expectError("an axis that does not exist", "not_found", "POST", `/v1/entities/${US}/journal-entries`, {
+  date: "2025-04-02",
+  lines: [
+    { account: "6200", debit: 10_000, dimensions: { department: "eng" } },
+    { account: "2400", credit: 10_000 },
+  ],
+});
+
+await expectOk("tag a journal entry", "POST", `/v1/entities/${US}/journal-entries`, {
+  date: "2025-04-02",
+  memo: "Engineering contractor",
+  lines: [
+    { account: "6100", debit: 300_000, dimensions: { cost_center: "eng" } },
+    { account: "2400", credit: 300_000 },
+  ],
+});
+await expectOk("tag another, to a different centre", "POST", `/v1/entities/${US}/journal-entries`, {
+  date: "2025-04-03",
+  memo: "Conference stand",
+  lines: [
+    { account: "6000", debit: 100_000, dimensions: { cost_center: "sales" } },
+    { account: "2400", credit: 100_000 },
+  ],
+});
+await expectOk("tag an invoice line", "POST", `/v1/entities/${US}/invoices`, {
+  customer: "Northwind Traders LLC",
+  issue_date: "2025-04-05",
+  lines: [{ account: "4100", amount: 800_000, tax_code: "NON-TAXABLE", dimensions: { cost_center: "eng" } }],
+});
+// Left deliberately untagged, so the Unallocated column has something in it.
+await expectOk("leave one entry untagged", "POST", `/v1/entities/${US}/journal-entries`, {
+  date: "2025-04-06",
+  memo: "Office rent — not allocated",
+  lines: [
+    { account: "6350", debit: 50_000 },
+    { account: "2400", credit: 50_000 },
+  ],
+});
+
+const dims = await expectOk("list dimensions with coverage", "GET", `/v1/entities/${US}/dimensions?period=2025-Q2`);
+const cc = (dims?.data ?? []).find((a) => a.key === "cost_center");
+eq("coverage is measured", typeof cc?.coverage?.percent_of_movement, "number");
+check("coverage is short of 100% because one entry is untagged", cc.coverage.percent_of_movement < 100, cc?.coverage);
+
+const dimPnl = await expectOk(
+  "dimensional P&L",
+  "GET",
+  `/v1/entities/${US}/reports/dimension-pnl?axis=cost_center&period=2025-Q2`,
+);
+const cols = (dimPnl?.columns ?? []).map((c) => c.code);
+check("has a column per value", cols.includes("eng") && cols.includes("sales"), cols);
+check("and an Unallocated column", cols.includes("__unallocated"), cols);
+eq("owner carried through", dimPnl?.columns?.find((c) => c.code === "eng")?.owner, "Dana");
+eq("engineering revenue", dimPnl?.totals?.revenue?.eng, 800_000);
+eq("engineering expenses", dimPnl?.totals?.expenses?.eng, 300_000);
+eq("sales expenses", dimPnl?.totals?.expenses?.sales, 100_000);
+eq("unallocated expenses", dimPnl?.totals?.expenses?.__unallocated, 50_000);
+eq("engineering net", dimPnl?.totals?.net?.eng, 500_000);
+
+// The property that makes the report trustworthy: it ties back to the P&L.
+const q2Pnl = await expectOk("plain P&L for the same period", "GET", `/v1/entities/${US}/reports/income-statement?period=2025-Q2`);
+const q2Net = q2Pnl?.net_profit;
+eq("dimensional columns sum to the entity result", dimPnl?.totals?.entity_net, q2Net);
+check(
+  "and it says where the untagged movement is",
+  /__unallocated/.test(dimPnl?.allocation?.hint ?? ""),
+  dimPnl?.allocation?.hint,
+);
+
+const sliced = await expectOk(
+  "slice the P&L to one cost centre",
+  "GET",
+  `/v1/entities/${US}/reports/income-statement?period=2025-Q2&dimension=cost_center:eng`,
+);
+eq("sliced revenue", sliced?.sections?.find((s) => s.key === "revenue")?.total, 800_000);
+
+const unalloc = await expectOk(
+  "find the untagged lines",
+  "GET",
+  `/v1/entities/${US}/reports/general-ledger?period=2025-Q2&dimension=cost_center:__unallocated`,
+);
+check("the untagged rent shows up", (unalloc?.rows ?? []).some((r) => r.account_code === "6350"));
+check("the tagged contractor does not", !(unalloc?.rows ?? []).some((r) => r.account_code === "6100"));
+
+await expectError("a malformed dimension filter", "invalid_field", "GET", `/v1/entities/${US}/reports/general-ledger?dimension=cost_center`);
+
+const adHoc = await expectOk("an open-ended axis", "POST", `/v1/entities/${US}/dimensions`, {
+  key: "project",
+  name: "Project",
+  allow_ad_hoc_values: true,
+});
+eq("declared open-ended", adHoc?.allow_ad_hoc_values, true);
+await expectOk("which accepts an unregistered value", "POST", `/v1/entities/${US}/journal-entries`, {
+  date: "2025-04-08",
+  lines: [
+    { account: "6100", debit: 20_000, dimensions: { project: "atlas" } },
+    { account: "2400", credit: 20_000 },
+  ],
+});
+await expectError("but the closed axis still rejects one", "not_found", "POST", `/v1/entities/${US}/journal-entries`, {
+  date: "2025-04-08",
+  lines: [
+    { account: "6100", debit: 20_000, dimensions: { cost_center: "atlas" } },
+    { account: "2400", credit: 20_000 },
+  ],
+});
+
+await expectError("reserving __unallocated", "invalid_field", "POST", `/v1/entities/${US}/dimensions/cost_center/values`, {
+  code: "__unallocated",
+  name: "Nope",
+});
+
+// --------------------------------------------------------------- documents
+
+section("Documents — real files");
+
+// A tiny but genuine PDF, so the round-trip is over real bytes.
+const PDF = Buffer.from(
+  "JVBERi0xLjQKMSAwIG9iago8PC9UeXBlL0NhdGFsb2cvUGFnZXMgMiAwIFI+PgplbmRvYmoKMiAwIG9iago8" +
+    "PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PgplbmRvYmoKMyAwIG9iago8PC9UeXBlL1BhZ2Uv" +
+    "UGFyZW50IDIgMCBSL01lZGlhQm94WzAgMCA5OSA5OV0+PgplbmRvYmoKdHJhaWxlcgo8PC9Sb290IDEgMCBS" +
+    "Pj4K",
+  "base64",
+);
+
+// 1. raw bytes with metadata in the query string — what curl does
+const rawUpload = await fetch(
+  `${BASE}/v1/entities/${US}/documents/upload?name=vendor-2291.pdf&kind=bill&external_id=vendor-2291`,
+  {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/pdf" },
+    body: PDF,
+  },
+);
+const rawDoc = await rawUpload.json();
+check("upload raw bytes", rawUpload.status < 400, rawDoc?.error);
+eq("stores the content", rawDoc?.has_content, true);
+eq("records the size", rawDoc?.size, PDF.length);
+eq("infers the mime type from the header", rawDoc?.mime_type, "application/pdf");
+
+const fetched = await fetch(`${BASE}/v1/entities/${US}/documents/${rawDoc?.id}/content`, {
+  headers: { Authorization: `Bearer ${apiKey}` },
+});
+const roundTripped = Buffer.from(await fetched.arrayBuffer());
+eq("download returns the file", fetched.status, 200);
+eq("content type preserved", fetched.headers.get("Content-Type"), "application/pdf");
+check("filename offered for download", /vendor-2291\.pdf/.test(fetched.headers.get("Content-Disposition") ?? ""));
+check("bytes survive the round trip exactly", roundTripped.equals(PDF), `${roundTripped.length} vs ${PDF.length}`);
+
+// 2. base64 in JSON — what a tool-calling agent can actually produce
+const b64Doc = await expectOk("upload as base64 JSON", "POST", `/v1/entities/${US}/documents/upload`, {
+  name: "receipt-april.pdf",
+  mime_type: "application/pdf",
+  kind: "receipt",
+  content_base64: PDF.toString("base64"),
+});
+eq("same size either way", b64Doc?.size, PDF.length);
+
+await expectError("an upload with no bytes", "invalid_request", "POST", `/v1/entities/${US}/documents/upload`, {
+  name: "empty.pdf",
+  content_base64: "",
+});
+
+// 3. attach on create — evidence and entry in one call
+const billWithDoc = await expectOk("record a bill with its PDF attached", "POST", `/v1/entities/${US}/bills`, {
+  vendor: "Bay Area Components",
+  issue_date: "2025-04-10",
+  lines: [{ account: "5000", amount: 250_000 }],
+  documents: [rawDoc?.id],
+});
+eq("document attached", billWithDoc?.documents?.length, 1);
+eq("and it points at the bill", billWithDoc?.documents?.[0]?.linked?.id, billWithDoc?.id);
+
+const reread = await expectOk("re-read the bill", "GET", `/v1/entities/${US}/bills/${billWithDoc?.id}`);
+eq("attachment comes back with it", reread?.documents?.[0]?.id, rawDoc?.id);
+
+const byLink = await expectOk(
+  "find documents by what they evidence",
+  "GET",
+  `/v1/entities/${US}/documents?linked_type=bill&linked_id=${billWithDoc?.id}`,
+);
+eq("one document on that bill", byLink?.data?.length, 1);
+
+await expectError("attaching to a transaction that does not exist", "not_found", "POST", `/v1/entities/${US}/documents`, {
+  name: "orphan.pdf",
+  linked_type: "bill",
+  linked_id: "bill_doesnotexist0000",
+});
+await expectError("attaching to a type that cannot hold documents", "invalid_field", "POST", `/v1/entities/${US}/documents`, {
+  name: "orphan.pdf",
+  linked_type: "unicorn",
+  linked_id: "x",
+});
+
+// 4. pointer-only registration still works
+const pointer = await expectOk("register a document held elsewhere", "POST", `/v1/entities/${US}/documents`, {
+  name: "statement-march.csv",
+  external_id: "s3://bank-exports/march.csv",
+  kind: "statement",
+});
+eq("no content stored", pointer?.has_content, false);
+await expectError(
+  "downloading one that has no content",
+  "not_found",
+  "GET",
+  `/v1/entities/${US}/documents/${pointer?.id}/content`,
+);
+await expectError("re-registering the same external id", "conflict", "POST", `/v1/entities/${US}/documents`, {
+  name: "statement-march.csv",
+  external_id: "s3://bank-exports/march.csv",
+});
+
+// 5. metadata edits and deletion
+const patched = await expectOk("rename and annotate", "PATCH", `/v1/entities/${US}/documents/${b64Doc?.id}`, {
+  name: "receipt-april-2025.pdf",
+  notes: "Client confirmed this was the team offsite, not travel.",
+});
+eq("renamed", patched?.name, "receipt-april-2025.pdf");
+
+const softDeleted = await expectOk("soft-delete it", "DELETE", `/v1/entities/${US}/documents/${b64Doc?.id}`);
+eq("marked deleted", softDeleted?.deleted, true);
+eq("but not purged", softDeleted?.purged, false);
+const afterDelete = await expectOk("it leaves the listing", "GET", `/v1/entities/${US}/documents`);
+check("gone from the default list", !(afterDelete?.data ?? []).some((d) => d.id === b64Doc?.id));
+const stillDownloadable = await fetch(`${BASE}/v1/entities/${US}/documents/${b64Doc?.id}/content`, {
+  headers: { Authorization: `Bearer ${apiKey}` },
+});
+eq("the file itself is retained", stillDownloadable.status, 200);
+
+const purged = await expectOk("purge it for real", "DELETE", `/v1/entities/${US}/documents/${b64Doc?.id}?purge=true`);
+eq("purged", purged?.purged, true);
+check("the storage id never reaches the client", !("__storageToDelete" in (purged ?? {})));
+const afterPurge = await fetch(`${BASE}/v1/entities/${US}/documents/${b64Doc?.id}/content`, {
+  headers: { Authorization: `Bearer ${apiKey}` },
+});
+eq("the content is gone", afterPurge.status, 404);
+const auditAfterPurge = await expectOk("audit trail survives the purge", "GET", `/v1/entities/${US}/audit-log?action=document.purge`);
+check("the purge itself is recorded", (auditAfterPurge?.data?.length ?? 0) > 0);
+
+// 6. a caller must not be able to point a document at someone else's file
+const forged = await expectOk("forged storage_id is ignored", "POST", `/v1/entities/${US}/documents`, {
+  name: "forged.pdf",
+  storage_id: "kg2abcdefghijklmnopqrstuvwxyz",
+});
+eq("no content attached", forged?.has_content, false);
+
+
+section("Audit trail");
+const audit = await expectOk("audit log", "GET", `/v1/entities/${CH}/audit-log?limit=200`);
+check("every change was recorded", (audit?.data?.length ?? 0) > 10);
+check("entries name the API key that made them", /\(key_/.test(audit?.data?.[0]?.actor ?? ""));
+
+// =================================================================== done
+
+console.log("");
+if (failures.length === 0) {
+  console.log(`\x1b[32m\x1b[1mAll ${passed} checks passed.\x1b[0m\n`);
+  process.exit(0);
+} else {
+  console.log(`\x1b[31m\x1b[1m${failures.length} failed\x1b[0m, ${passed} passed.\n`);
+  for (const f of failures) {
+    console.log(`  \x1b[31m✗\x1b[0m [${f.section}] ${f.label}`);
+    if (f.detail !== undefined) {
+      console.log(`      ${typeof f.detail === "string" ? f.detail : JSON.stringify(f.detail)}`);
+    }
+  }
+  console.log("");
+  process.exit(1);
+}
