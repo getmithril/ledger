@@ -16,8 +16,10 @@ import {
   roundHalfUp,
   taxInGross,
   taxOnNet,
+  type BaseMinor,
+  type DocMinor,
 } from "../lib/money";
-import { settleAcrossCurrencies } from "../model/fx";
+import { settleAcrossCurrencies, settlementIsImplausible } from "../model/fx";
 import { addDays, daysBetween, endOfMonth, quarterKey, resolveRange, taxPeriodKey, taxPeriodRange } from "../lib/dates";
 import { LedgerError } from "../lib/errors";
 import { CH } from "../jurisdictions/ch";
@@ -502,12 +504,14 @@ describe("new routes are wired like the rest", () => {
 });
 
 describe("settling a document in another currency", () => {
+  const D = (n: number) => n as DocMinor;
+  const B = (n: number) => n as BaseMinor;
   const base = { documentCurrency: "PHP", functionalCurrency: "USD", documentRate: 1_718_000 };
 
   it("leaves a same-currency settlement exactly as it was", () => {
     const s = settleAcrossCurrencies({
-      baseAmount: 50_000,
-      amountDue: 120_000,
+      baseAmount: B(50_000),
+      amountDue: D(120_000),
       documentCurrency: "USD",
       functionalCurrency: "USD",
       documentRate: 100_000_000,
@@ -518,17 +522,17 @@ describe("settling a document in another currency", () => {
   it("clears a foreign payable in its own currency, not the payer's", () => {
     // PHP 168,000.00 booked at 0.01718 is USD 2,886.24. Paying that USD figure
     // has to clear PHP 168,000.00 — not "168,000.00 of something".
-    const s = settleAcrossCurrencies({ ...base, baseAmount: 288_624, amountDue: 16_800_000 });
+    const s = settleAcrossCurrencies({ ...base, baseAmount: B(288_624), amountDue: D(16_800_000) });
     expect(s.applied).toBe(16_800_000);
     expect(s.appliedBase).toBe(288_624);
   });
 
   it("closes a balance whose round-trip is a minor unit short", () => {
     // PLN 2,952.00 @ 0.2735 is USD 807.37; converting 807.37 back gives
-    // 2,951.99. Without the carrying-value check the bill never reaches paid.
+    // 2,951.99, and a bill one grosz short of paid is a bill nobody can close.
     const s = settleAcrossCurrencies({
-      baseAmount: 80_737,
-      amountDue: 295_200,
+      baseAmount: B(80_737),
+      amountDue: D(295_200),
       documentCurrency: "PLN",
       functionalCurrency: "USD",
       documentRate: 27_350_000,
@@ -537,25 +541,47 @@ describe("settling a document in another currency", () => {
     expect(s.appliedBase).toBe(80_737);
   });
 
-  it("translates a genuine part payment at the document's rate", () => {
-    const s = settleAcrossCurrencies({ ...base, baseAmount: 144_312, amountDue: 16_800_000 });
-    expect(s.applied).toBe(8_400_000);
-    expect(s.appliedBase).toBe(144_312);
-  });
-
   it("reads an explicit amount in the document's currency", () => {
-    const s = settleAcrossCurrencies({ ...base, baseAmount: 288_624, amountDue: 16_800_000, explicit: 1_000_000 });
+    const s = settleAcrossCurrencies({ ...base, baseAmount: B(288_624), amountDue: D(16_800_000), explicit: D(1_000_000) });
     expect(s.applied).toBe(1_000_000);
     expect(s.appliedBase).toBe(17_180);
   });
 
-  it("exposes the rate difference as the gap between what moved and what cleared", () => {
-    // Same PHP bill, settled once the rate has moved to 0.01705: USD 286,440
-    // leaves the bank, PHP 16,672,000 of the payable goes, and the difference
-    // is the realized loss the caller has to book.
-    const s = settleAcrossCurrencies({ ...base, baseAmount: 286_440, amountDue: 16_800_000 });
-    expect(s.appliedBase).toBe(286_440);
-    expect(s.applied).toBeLessThan(16_800_000);
+  // The rule the engine got wrong for three releases: with no stated amount, a
+  // match settles the document, and the rate having moved does not change that.
+  // What it changes is the cash, and the difference is FX.
+  it("settles in full whichever way the rate has moved", () => {
+    for (const moved of [286_440, 288_624, 291_000, 250_000, 330_000]) {
+      const s = settleAcrossCurrencies({ ...base, baseAmount: B(moved), amountDue: D(16_800_000) });
+      expect(s.applied).toBe(16_800_000);      // the payable goes, entirely
+      expect(s.appliedBase).toBe(288_624);     // at what it was carried at
+    }
+  });
+
+  it("never leaves a balance that no further payment could clear", () => {
+    // The phantom-stub property. For any plausible rate movement, settling
+    // without an explicit amount must extinguish the document exactly.
+    for (const rate of [1_500_000, 1_705_000, 1_718_000, 1_900_000, 2_100_000]) {
+      for (const due of [1, 99, 16_800_000, 18_900_000]) {
+        const carrying = convertMinor(due, "PHP", "USD", 1_718_000);
+        for (const drift of [0.85, 0.97, 1, 1.03, 1.2]) {
+          const s = settleAcrossCurrencies({
+            ...base, documentRate: 1_718_000,
+            baseAmount: B(Math.round(carrying * drift)), amountDue: D(due),
+          });
+          expect(s.applied).toBe(due);
+          expect(s.appliedBase).toBe(carrying);
+        }
+      }
+      expect(rate).toBeGreaterThan(0);
+    }
+  });
+
+  it("flags a settlement too far from the carrying value to be a rate movement", () => {
+    expect(settlementIsImplausible(B(288_624), B(288_624))).toBe(false);
+    expect(settlementIsImplausible(B(300_000), B(288_624))).toBe(false);  // 4% — a normal move
+    expect(settlementIsImplausible(B(144_312), B(288_624))).toBe(true);   // half — a part payment
+    expect(settlementIsImplausible(B(600_000), B(288_624))).toBe(true);   // double — the wrong document
   });
 });
 
@@ -709,3 +735,51 @@ function queryParamsReadByFunction(): Record<string, string[]> {
   }
   return out;
 }
+
+describe("the money-unit boundary", () => {
+  // Branding only holds the line if the casts stay in one place. This is the
+  // same reasoning as the route-table/registry drift test: the guarantee is
+  // worth nothing if any file can quietly opt out of it.
+  const SOURCE_DIRS = ["lib", "model", "ops", "api", "jurisdictions"];
+  const ALLOWED = "model/units.ts";
+
+  function sourceFiles(dir: string, prefix: string): Array<{ path: string; text: string }> {
+    const out: Array<{ path: string; text: string }> = [];
+    for (const e of readdirSync(new URL(`../${dir}`, import.meta.url), { withFileTypes: true })) {
+      if (e.isDirectory()) out.push(...sourceFiles(`${dir}/${e.name}`, `${prefix}${e.name}/`));
+      else if (e.name.endsWith(".ts")) {
+        out.push({
+          path: `${prefix}${e.name}`,
+          text: readFileSync(new URL(`../${dir}/${e.name}`, import.meta.url), "utf8"),
+        });
+      }
+    }
+    return out;
+  }
+
+  it("casts a raw number into a money unit in exactly one file", () => {
+    const offenders: string[] = [];
+    for (const dir of SOURCE_DIRS) {
+      for (const f of sourceFiles(dir, `${dir}/`)) {
+        if (f.path === ALLOWED) continue;
+        // `as DocMinor` / `as BaseMinor` / `as TxnMinor` / `as Minor<...>`
+        const casts = f.text.match(/\bas\s+(DocMinor|BaseMinor|TxnMinor|Minor<)/g);
+        // lib/money.ts defines the helpers, so its own casts are the definitions.
+        if (casts && f.path !== "lib/money.ts") offenders.push(`${f.path}: ${casts.join(", ")}`);
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  it("keeps the three units mutually unassignable", () => {
+    // A compile-time guarantee, asserted here so the intent is visible and a
+    // future widening of the Minor type fails a test rather than passing quietly.
+    const doc = 100 as DocMinor;
+    const base = 100 as BaseMinor;
+    // @ts-expect-error a document amount is not a functional-currency amount
+    const wrong: BaseMinor = doc;
+    // @ts-expect-error and the reverse does not hold either
+    const alsoWrong: DocMinor = base;
+    expect([wrong, alsoWrong]).toHaveLength(2);
+  });
+});

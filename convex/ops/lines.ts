@@ -154,7 +154,18 @@ export async function parseLines(
 export function documentTotals(lines: ParsedLine[]) {
   const subtotal = lines.reduce((a, l) => a + l.netAmount, 0);
   const taxTotal = lines.reduce((a, l) => a + l.taxAmount, 0);
-  return { subtotal, taxTotal, total: subtotal + taxTotal };
+  // Reverse-charge tax is owed to the tax authority, not to the counterparty:
+  // the vendor's invoice says "Steuerschuldnerschaft des Leistungsempfängers"
+  // and shows no tax, and the posting engine agrees — it credits payables with
+  // the net and books the tax to both tax accounts. The document total has to
+  // agree too, or the balance the document carries is larger than the payable
+  // it created, and paying the vendor in full leaves a difference that is not
+  // an exchange difference and has nowhere honest to go.
+  const dueToCounterparty = lines.reduce(
+    (a, l) => a + (l.taxCodeDoc?.kind === "reverse_charge" ? 0 : l.taxAmount),
+    0,
+  );
+  return { subtotal, taxTotal, total: subtotal + dueToCounterparty };
 }
 
 /** Strip the resolved tax-code doc before the line goes into the database. */

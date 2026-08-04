@@ -112,6 +112,21 @@ integer. `rate_bp` is still accepted for the rates it can express.
 **Every write shows its accounting effect.** Creating an invoice returns the
 journal entry it posted, so there is no second call to find out what happened.
 
+**A foreign document settles at its own rate, and the difference is real.**
+Matching a bank line to a document in another currency with no `amount` settles
+that document in full: the cash leg is what the bank actually moved, the
+receivable or payable is relieved at the rate it was booked at, and the gap
+between them posts to exchange gain or loss. A part payment is something you
+say, with `amount`, in the document's currency — the engine will not infer one
+from a rate movement, and it refuses rather than guesses when the gap is too
+large to be a rate movement at all.
+
+**Money knows what currency it is in.** Internally, amounts are typed by which
+currency they are counted in — the document's, the entity's functional one, or
+the settling instrument's — so mixing them is a compile error rather than a
+wrong number. Every currency defect this engine has had was one of those three
+being used where another belonged.
+
 **Nothing is deleted, and nothing is one-way.** Voiding posts a reversing entry
 and leaves the original in place, with an audit row naming the key that did it.
 A bank line matched to the wrong document is put back with `/unmatch`, which

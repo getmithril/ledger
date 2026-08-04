@@ -15,7 +15,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
 import { addDays, assertDate } from "../lib/dates";
 import { newId } from "../lib/ids";
-import { formatMinor, normalizeCurrency } from "../lib/money";
+import { FX_SCALE, docToBase, formatMinor, normalizeCurrency, sumM } from "../lib/money";
 import { arr, asObject, bool, enumOf, optStr, rejectUnknown, str } from "../lib/request";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
@@ -23,6 +23,7 @@ import { requireRate } from "../model/fx";
 import { pageOf, readLimit } from "../model/paginate";
 import { postEntry, reverseEntry } from "../model/posting";
 import { requireRole, resolveParty } from "../model/resolve";
+import { docDue, raw } from "../model/units";
 import { billOut, invoiceOut, journalEntryOut } from "../model/serialize";
 import { nextNumber } from "./entities";
 import { buildPostings, documentTotals, parseLines, readDocumentBasics, toStoredLines } from "./lines";
@@ -394,7 +395,17 @@ export async function listTradeDocuments(ctx: ReadCtx, input: OpInput, kind: Kin
     page: page.page,
     summary: {
       count: rows.length,
-      total_outstanding: rows.filter((r) => r.status !== "void").reduce((a, r) => a + r.amountDue, 0),
+      // Translated, because the label says functional currency. Summing
+      // document balances raw and calling the result CHF was the same defect
+      // the ageing reports had; it survived here because nothing typed the
+      // difference between a document amount and a functional one.
+      total_outstanding: raw(
+        sumM(
+          rows
+            .filter((r) => r.status !== "void")
+            .map((r) => docToBase(docDue(r), r.currency, entity.functionalCurrency, r.fxRate ?? FX_SCALE)),
+        ),
+      ),
       currency: entity.functionalCurrency,
     },
   };

@@ -122,10 +122,74 @@ export function taxInGross(gross: number, ratePpm: number): number {
   return roundHalfUp((gross * ratePpm) / (1_000_000 + ratePpm));
 }
 
+// --------------------------------------------------------------- units
+//
+// Three different money quantities move through this codebase and they are all
+// integers in minor units, so nothing used to stop one being added to another:
+//
+//   document      the currency the invoice or bill was raised in
+//   functional    the entity's own currency, which the ledger is kept in
+//   transaction   the currency of the bank line or payment that is settling it
+//
+// Every currency defect this project has had — and there have been nine — is
+// one of those three being used where another belonged: a payment amount
+// subtracted from a document balance, a list of balances in different
+// currencies summed and labelled functional, a document total compared to a
+// bank line. All of them typechecked, because all of them were `number`.
+//
+// Branding makes them distinct to the compiler at no runtime cost. A branded
+// value cannot be assigned to a differently branded one, and arithmetic on two
+// of them widens to `number`, which cannot be assigned back — so the only ways
+// to combine or cross are the helpers below, and every crossing is visible in
+// the source. Raw numbers enter through `model/units.ts` and nowhere else.
+
+declare const unit: unique symbol;
+
+/** An integer count of minor units, tagged with which currency's. */
+export type Minor<U extends string> = number & { readonly [unit]: U };
+
+/** In the document's own currency (the invoice/bill/credit note). */
+export type DocMinor = Minor<"document">;
+/** In the entity's functional currency — what the ledger is kept in. */
+export type BaseMinor = Minor<"functional">;
+/** In the currency of the bank line or payment doing the settling. */
+export type TxnMinor = Minor<"transaction">;
+
+/** Same-unit arithmetic. Mixing units does not compile. */
+export const addM = <U extends string>(a: Minor<U>, b: Minor<U>): Minor<U> => (a + b) as Minor<U>;
+export const subM = <U extends string>(a: Minor<U>, b: Minor<U>): Minor<U> => (a - b) as Minor<U>;
+export const negM = <U extends string>(a: Minor<U>): Minor<U> => -a as Minor<U>;
+export const absM = <U extends string>(a: Minor<U>): Minor<U> => Math.abs(a) as Minor<U>;
+export const minM = <U extends string>(a: Minor<U>, b: Minor<U>): Minor<U> =>
+  (a < b ? a : b) as Minor<U>;
+export const sumM = <U extends string>(xs: readonly Minor<U>[]): Minor<U> =>
+  xs.reduce((a, b) => a + b, 0) as Minor<U>;
+export const zeroM = <U extends string>(): Minor<U> => 0 as Minor<U>;
+
 /** Convert an amount into the entity's functional currency.
  *  `rate` is units of target per 1 unit of source, scaled by 1e8 to stay integral
  *  on the wire while still expressing e.g. 0.00000123. */
 export const FX_SCALE = 100_000_000;
+
+/** When a document is already in the entity's functional currency the two units
+ *  genuinely coincide — there is no rate and nothing to convert. That is the one
+ *  case where reinterpreting is sound, so it is named here rather than left as a
+ *  cast at each site that needs it. */
+export const sameUnit = {
+  docIsBase: (a: DocMinor): BaseMinor => a as unknown as BaseMinor,
+  baseIsDoc: (a: BaseMinor): DocMinor => a as unknown as DocMinor,
+};
+
+/** The four crossings between units. Each names both currencies so the call
+ *  site says which rate it is using and in which direction. */
+export const docToBase = (a: DocMinor, docCcy: string, baseCcy: string, rate: number): BaseMinor =>
+  convertMinor(a, docCcy, baseCcy, rate) as BaseMinor;
+export const baseToDoc = (a: BaseMinor, docCcy: string, baseCcy: string, rate: number): DocMinor =>
+  convertMinorInverse(a, docCcy, baseCcy, rate) as DocMinor;
+export const txnToBase = (a: TxnMinor, txnCcy: string, baseCcy: string, rate: number): BaseMinor =>
+  convertMinor(a, txnCcy, baseCcy, rate) as BaseMinor;
+export const baseToTxn = (a: BaseMinor, txnCcy: string, baseCcy: string, rate: number): TxnMinor =>
+  convertMinorInverse(a, txnCcy, baseCcy, rate) as TxnMinor;
 
 export function convertMinor(
   amount: number,

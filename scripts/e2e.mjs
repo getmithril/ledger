@@ -745,6 +745,10 @@ assertLedger("capex input tax hits 1171, not 1170", chCapex?.journal_entry, {
   2000: -540_500,
 });
 
+const chBank = await expectOk("register a CHF bank account", "POST", `/v1/entities/${CH}/bank-accounts`, {
+  name: "PostFinance", account: "role:bank", currency: "CHF", external_id: "ch-bank",
+});
+
 const chReverse = await expectOk("reverse-charge service from abroad", "POST", `/v1/entities/${CH}/bills`, {
   vendor: "Foreign SaaS Ltd",
   create_party_if_missing: true,
@@ -756,6 +760,28 @@ assertLedger("Bezugsteuer is owed and reclaimed at once; the vendor is owed only
   2200: -8_100,    // CR tax owed to the ESTV
   1170: 8_100,     // DR tax reclaimed
   2000: -100_000,  // CR vendor, net only
+});
+// The document balance has to agree with the payable it created. Reverse-charge
+// tax goes to the ESTV, not to the vendor, so a bill carrying it as part of its
+// total would never be settled by paying the vendor what they actually invoiced.
+eq("the balance owed is the net, not the grossed-up total", chReverse?.total, 100_000);
+eq("and it is what remains outstanding", chReverse?.amount_due, 100_000);
+eq("the tax is still reported on the document", chReverse?.tax_total, 8_100);
+
+await expectOk("import the payment of exactly what the vendor invoiced", "POST", `/v1/entities/${CH}/bank-transactions`, {
+  bank_account: chBank?.id,
+  transactions: [{ date: "2025-03-11", amount: -100_000, description: "FOREIGN SAAS LTD RC", external_id: "ch-btx-rc" }],
+});
+const rcLine = ((await expectOk("find it", "GET", `/v1/entities/${CH}/bank-transactions?status=unmatched`))?.data ?? [])
+  .find((t) => t.external_id === "ch-btx-rc");
+const rcPaid = await expectOk(
+  "settle the reverse-charge bill", "POST",
+  `/v1/entities/${CH}/bank-transactions/${rcLine?.id}/match`, { bill: chReverse?.id },
+);
+eq("it closes exactly, with no exchange difference invented", rcPaid?.settled?.status, "paid");
+assertLedger("cash out, payable gone, nothing else", rcPaid?.journal_entry, {
+  1020: -100_000,
+  2000: 100_000,
 });
 
 section("Swiss entity — multi-currency");
@@ -817,9 +843,6 @@ assertLedger("the remainder lands on the largest line, not on the payable", fxRo
 // The statement is in the entity's own currency and the bill is not, which is
 // the ordinary case for a card. Ranking has to translate before it compares —
 // 436.00 EUR and 416.38 CHF are the same debt.
-const chBank = await expectOk("register a CHF bank account", "POST", `/v1/entities/${CH}/bank-accounts`, {
-  name: "PostFinance", account: "role:bank", currency: "CHF", external_id: "ch-bank",
-});
 await expectOk("import the CHF settlement of a EUR bill", "POST", `/v1/entities/${CH}/bank-transactions`, {
   bank_account: chBank?.id,
   transactions: [
@@ -846,6 +869,109 @@ await expectOk(
   { bill: fxRounding?.id },
 );
 
+// The case that was broken in both directions for three releases: a foreign
+// document settled once the rate has moved. The document must close, the cash
+// leg must be the cash that actually moved, and the difference must be FX.
+section("Swiss entity — settling a foreign document after the rate moves");
+
+await expectOk("post a later, different EUR/CHF rate", "POST", `/v1/entities/${CH}/fx-rates`, {
+  date: "2025-04-01", base: "EUR", quote: "CHF", rate: 98_000_000, // 0.955 → 0.98
+});
+const fxBill = await expectOk("a EUR bill booked at the March rate", "POST", `/v1/entities/${CH}/bills`, {
+  vendor: "Foreign SaaS Ltd", issue_date: "2025-03-16", currency: "EUR",
+  lines: [{ account: "6500", amount: 100_000, description: "EUR 1000.00 at 0.955" }],
+});
+eq("carried at the issue rate", fxBill?.journal_entry?.total, 95_500);
+
+// Rate rose: CHF 980.00 leaves the bank against a CHF 955.00 carrying value.
+await expectOk("import the CHF payment, made at the higher rate", "POST", `/v1/entities/${CH}/bank-transactions`, {
+  bank_account: chBank?.id,
+  transactions: [{ date: "2025-04-02", amount: -98_000, description: "FOREIGN SAAS LTD", external_id: "ch-btx-fxloss" }],
+});
+const fxLossLine = ((await expectOk("find it", "GET", `/v1/entities/${CH}/bank-transactions?status=unmatched`))?.data ?? [])
+  .find((t) => t.external_id === "ch-btx-fxloss");
+const fxLoss = await expectOk(
+  "settle it — the rate moved against us", "POST",
+  `/v1/entities/${CH}/bank-transactions/${fxLossLine?.id}/match`, { bill: fxBill?.id },
+);
+eq("the bill closes in full", fxLoss?.settled?.status, "paid");
+eq("nothing left outstanding", fxLoss?.settled?.amount_due, 0);
+assertLedger("cash is what the bank moved; the difference is an exchange loss", fxLoss?.journal_entry, {
+  1020: -98_000,  // the actual CHF that left the account, not the carrying value
+  2000: 95_500,   // the payable relieved at what it was booked at
+  6942: 2_500,    // Kursverluste
+});
+
+// And the other direction: a EUR sale collected once the rate has risen.
+const fxInv = await expectOk("a EUR invoice booked at the March rate", "POST", `/v1/entities/${CH}/invoices`, {
+  customer: "Bergbahnen Davos AG", issue_date: "2025-03-17", currency: "EUR",
+  lines: [{ account: "3400", amount: 100_000, tax_code: "MWST-EXPORT", description: "EUR 1000.00 at 0.955" }],
+});
+await expectOk("import the CHF receipt", "POST", `/v1/entities/${CH}/bank-transactions`, {
+  bank_account: chBank?.id,
+  transactions: [{ date: "2025-04-03", amount: 98_000, description: "BERGBAHNEN DAVOS AG", external_id: "ch-btx-fxgain" }],
+});
+const fxGainLine = ((await expectOk("find it", "GET", `/v1/entities/${CH}/bank-transactions?status=unmatched`))?.data ?? [])
+  .find((t) => t.external_id === "ch-btx-fxgain");
+const fxGain = await expectOk(
+  "settle it — the rate moved in our favour", "POST",
+  `/v1/entities/${CH}/bank-transactions/${fxGainLine?.id}/match`, { invoice: fxInv?.id },
+);
+eq("the invoice closes in full", fxGain?.settled?.status, "paid");
+assertLedger("cash is what arrived; the difference is an exchange gain", fxGain?.journal_entry, {
+  1020: 98_000,
+  1100: -95_500,
+  6952: -2_500,   // Kursgewinne
+});
+
+// A gap too large to be a rate movement is refused rather than silently closed.
+await expectOk("import a part payment", "POST", `/v1/entities/${CH}/bank-transactions`, {
+  bank_account: chBank?.id,
+  transactions: [{ date: "2025-04-04", amount: -20_000, description: "FOREIGN SAAS LTD PART", external_id: "ch-btx-part" }],
+});
+const partBill = await expectOk("another EUR bill", "POST", `/v1/entities/${CH}/bills`, {
+  vendor: "Foreign SaaS Ltd", issue_date: "2025-03-18", currency: "EUR",
+  lines: [{ account: "6500", amount: 100_000 }],
+});
+const partLine = ((await expectOk("find it", "GET", `/v1/entities/${CH}/bank-transactions?status=unmatched`))?.data ?? [])
+  .find((t) => t.external_id === "ch-btx-part");
+const implausible = await expectError(
+  "settling a fifth of the balance with no stated amount", "implausible_settlement", "POST",
+  `/v1/entities/${CH}/bank-transactions/${partLine?.id}/match`, { bill: partBill?.id },
+);
+check("it says to state the amount instead", /`amount`/.test(implausible?.hint ?? ""), implausible?.hint);
+
+const partial = await expectOk(
+  "stating it explicitly works", "POST",
+  `/v1/entities/${CH}/bank-transactions/${partLine?.id}/match`,
+  { bill: partBill?.id, amount: 20_408 },
+);
+eq("and leaves the rest outstanding", partial?.settled?.status, "partially_paid");
+assertLedger("with cash still equal to what the bank moved", partial?.journal_entry, {
+  1020: -20_000,
+  2000: 19_490,
+  6942: 510,
+});
+
+// A total labelled in the functional currency has to be in it.
+const mixed = await expectOk("list the unpaid bills", "GET", `/v1/entities/${CH}/bills?unpaid=true`);
+const mixedExpected = (mixed?.data ?? [])
+  .filter((b) => b.amount_due > 0)
+  .reduce((a, b) => a + Math.round((b.amount_due * (b.fx_rate ?? 100_000_000)) / 100_000_000), 0);
+eq("outstanding total is translated, not summed raw", mixed?.summary?.total_outstanding, mixedExpected);
+eq("and it says which currency that is", mixed?.summary?.currency, "CHF");
+
+// Applying a credit note across a currency boundary would have to invent a rate.
+const xcCredit = await expectError(
+  "a CHF credit note against a EUR bill", "currency_mismatch", "POST", `/v1/entities/${CH}/credit-notes`,
+  {
+    direction: "vendor", party: "Foreign SaaS Ltd", date: "2025-04-05", currency: "CHF",
+    lines: [{ account: "6500", amount: 5_000 }],
+    apply_to: [{ bill: partBill?.id }],
+  },
+);
+check("and it says what to do instead", /raise the credit note in eur/i.test(xcCredit?.hint ?? ""), xcCredit?.hint);
+
 section("Swiss entity — credit note");
 
 const cn = await expectOk("credit part of the first invoice", "POST", `/v1/entities/${CH}/credit-notes`, {
@@ -869,9 +995,9 @@ const chReturn = await expectOk("MWST return for Q1 2025", "GET", `/v1/entities/
 const box = Object.fromEntries((chReturn?.boxes ?? []).map((b) => [b.code, b.amount]));
 
 check("form is the Swiss one", /MWST-Abrechnung/.test(chReturn?.form ?? ""), chReturn?.form);
-// Turnover: 10 000 + 4 000 export + 1 000 inclusive + 955 EUR export − 2 000 credit
-eq("200 total turnover", box["200"], 1_000_000 + 400_000 + 100_000 + 95_500 - 200_000);
-eq("220 exempt exports", box["220"], 400_000 + 95_500);
+// Turnover: 10 000 + 4 000 export + 1 000 inclusive + two 955 EUR exports − 2 000 credit
+eq("200 total turnover", box["200"], 1_000_000 + 400_000 + 100_000 + 95_500 + 95_500 - 200_000);
+eq("220 exempt exports", box["220"], 400_000 + 95_500 + 95_500);
 eq("299 taxable turnover", box["299"], 1_000_000 + 100_000 - 200_000);
 eq("301 normal-rate turnover", box["301"], 1_000_000 + 100_000 - 200_000);
 eq("302 normal-rate tax", box["302"], 81_000 + 8_100 - 16_200);

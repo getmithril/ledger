@@ -169,6 +169,21 @@ async function applyCredit(
         field: `apply_to[${i}].${kind}`,
       });
     }
+    // Both balances below are counted in their own currency, so applying across
+    // a currency boundary would relieve the wrong amount — CHF 500.00 taken off
+    // a EUR invoice as if it were EUR 500.00. Which rate should apply is a
+    // judgement (issue date? credit date?) with a real effect on the receivable,
+    // so it is the caller's to make, explicitly, by raising the credit note in
+    // the document's currency.
+    if (doc.currency !== cn.currency) {
+      fail("currency_mismatch", `Credit note ${cn.number} is in ${cn.currency}; ${kind} ${doc.number} is in ${doc.currency}.`, {
+        field: `apply_to[${i}].${kind}`,
+        hint:
+          `Raise the credit note in ${doc.currency} to apply it to this ${kind}. ` +
+          "Applying across currencies would have to invent an exchange rate, and the rate chosen changes what the customer still owes.",
+        details: { credit_note_currency: cn.currency, document_currency: doc.currency },
+      });
+    }
     const requested = a.amount !== undefined
       ? assertNonNegative(num(a, "amount"), `apply_to[${i}].amount`)
       : Math.min(remaining, doc.amountDue);

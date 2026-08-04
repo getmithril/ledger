@@ -11,7 +11,7 @@
 
 import type { Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
-import { FX_SCALE, convertMinor, convertMinorInverse } from "../lib/money";
+import { FX_SCALE, docToBase, sameUnit, type BaseMinor, type DocMinor } from "../lib/money";
 import type { ReadCtx } from "./context";
 
 export async function findRate(
@@ -62,53 +62,70 @@ async function latestOnOrBefore(
  *  currency.
  *
  *  A bill raised in PHP is carried in the ledger at the rate on its issue date;
- *  its `amountDue` is PHP. A USD bank line that pays it therefore cannot be
- *  subtracted from that balance directly — doing so leaves a payable that never
- *  closes and an aging report denominated in nothing at all. So the money that
- *  moved is translated back at the *document's* rate, not the payment's, which
- *  is what makes the payable extinguish at the value it was booked at and puts
- *  the rate difference where it belongs: in FX gain or loss.
+ *  its `amountDue` is PHP. A USD bank line that pays it cannot be subtracted
+ *  from that balance directly, so the answer is expressed in the document's own
+ *  currency and relieved at the document's own rate — which is what makes the
+ *  payable extinguish at the value it was booked at.
+ *
+ *  What the bank moved and what the document was carried at are then two
+ *  different numbers, and the difference is a realised exchange gain or loss.
+ *  That is the normal case, not an error: an invoice raised in EUR and settled
+ *  six weeks later is almost never settled at the rate it was booked at. So
+ *  cash that exceeds the carrying value settles the document **in full** and
+ *  leaves the excess to FX, rather than being read as an over-payment.
  *
  *  `explicit` is the caller stating the amount themselves, and is always read
  *  in the document's currency. */
 export function settleAcrossCurrencies(input: {
   /** What actually moved, in the entity's functional currency. */
-  baseAmount: number;
+  baseAmount: BaseMinor;
   /** Outstanding on the document, in the document's currency. */
-  amountDue: number;
+  amountDue: DocMinor;
   documentCurrency: string;
   functionalCurrency: string;
   /** Document currency → functional, scaled by 1e8. */
   documentRate: number;
-  explicit?: number;
-}): { applied: number; appliedBase: number } {
+  explicit?: DocMinor;
+}): { applied: DocMinor; appliedBase: BaseMinor } {
   const { baseAmount, amountDue, documentCurrency, functionalCurrency, documentRate, explicit } = input;
 
   if (documentCurrency === functionalCurrency) {
-    const applied = explicit ?? baseAmount;
-    return { applied, appliedBase: applied };
+    // One currency, so the two units coincide and no rate difference exists.
+    const applied = explicit ?? sameUnit.baseIsDoc(baseAmount);
+    return { applied, appliedBase: sameUnit.docIsBase(applied) };
   }
   if (explicit !== undefined) {
-    return {
-      applied: explicit,
-      appliedBase: convertMinor(explicit, documentCurrency, functionalCurrency, documentRate),
-    };
+    return { applied: explicit, appliedBase: docToBase(explicit, documentCurrency, functionalCurrency, documentRate) };
   }
 
-  // Paying exactly what the balance is carried at settles it in full. Deriving
-  // the amount by inverse conversion instead would leave a rounding crumb
-  // outstanding — 2952.00 PLN becomes 807.37 USD becomes 2951.99 PLN — and a
-  // bill that is one grosz short of paid is a bill nobody can close.
-  const carrying = convertMinor(amountDue, documentCurrency, functionalCurrency, documentRate);
-  const applied =
-    baseAmount === carrying
-      ? amountDue
-      : convertMinorInverse(baseAmount, documentCurrency, functionalCurrency, documentRate);
-
+  // No stated amount means "this settles the document", so the document is
+  // relieved in full at what it was carried at. The cash that moved is a
+  // different number and stays a different number; the gap between them is the
+  // realised exchange difference, which is the caller's to post and this
+  // function's job to expose rather than hide.
+  //
+  // Deriving the applied amount from the cash instead — inverse-converting what
+  // the bank moved — is what used to happen, and it is wrong in both
+  // directions: more cash than carrying looked like an over-payment and was
+  // refused, less looked like a part payment and left a balance no payment
+  // could ever clear. A part payment is a thing the caller says explicitly,
+  // with `amount`, because only the caller knows.
   return {
-    applied,
-    appliedBase: convertMinor(applied, documentCurrency, functionalCurrency, documentRate),
+    applied: amountDue,
+    appliedBase: docToBase(amountDue, documentCurrency, functionalCurrency, documentRate),
   };
+}
+
+/** How far a settlement is from the value the document is carried at.
+ *
+ *  Rate movement between issue and settlement is normal and small. A gap that
+ *  is not small is far more likely to be a part payment the caller forgot to
+ *  state, or a line matched to the wrong document, than a currency that moved a
+ *  third in six weeks — and closing the document on that basis would be worse
+ *  than refusing. */
+export function settlementIsImplausible(movedBase: BaseMinor, carrying: BaseMinor): boolean {
+  if (carrying === 0) return movedBase !== 0;
+  return Math.abs(movedBase - carrying) > Math.abs(carrying) * 0.25;
 }
 
 export async function requireRate(

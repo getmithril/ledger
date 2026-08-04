@@ -43,6 +43,7 @@ export type LedgerErrorCode =
   | "missing_fx_rate"
   | "document_not_open"
   | "overallocated"
+  | "implausible_settlement"
   | "already_posted"
   | "already_void"
   | "immutable"
@@ -71,6 +72,7 @@ const STATUS_BY_CODE: Record<LedgerErrorCode, number> = {
   invalid_period: 400,
   invalid_date_range: 400,
   currency_mismatch: 422,
+  implausible_settlement: 422,
   missing_fx_rate: 422,
   document_not_open: 422,
   overallocated: 422,

@@ -16,16 +16,17 @@ import { fail } from "../lib/errors";
 import { assertDate, daysBetween } from "../lib/dates";
 import { newId } from "../lib/ids";
 import {
-  FX_SCALE, assertInteger, convertMinor, convertMinorInverse, formatMinor, normalizeCurrency, taxInGross,
+  FX_SCALE, absM, assertInteger, convertMinor, docToBase, formatMinor, normalizeCurrency, taxInGross, txnToBase,
 } from "../lib/money";
 import { arr, asObject, bool, num, optNum, optStr, rejectUnknown, str } from "../lib/request";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
-import { findRate, requireRate, settleAcrossCurrencies } from "../model/fx";
+import { findRate, requireRate, settleAcrossCurrencies, settlementIsImplausible } from "../model/fx";
 import { pageOf, readLimit } from "../model/paginate";
 import { postEntry, reverseEntry, type PostingLine } from "../model/posting";
 import { requireRole, resolveAccount, resolveParty, resolveTaxCode } from "../model/resolve";
 import { bankAccountOut, bankTransactionOut, journalEntryOut } from "../model/serialize";
+import { asDoc, asTxn, docDue, raw } from "../model/units";
 import { loadDoc, refreshDocumentBalance } from "./trade";
 import type { OpInput } from "./types";
 
@@ -301,6 +302,36 @@ export async function suggestBankMatches(ctx: ReadCtx, input: OpInput) {
   };
 }
 
+/** The cash leg of an entry sourced from a bank line must be the money the bank
+ *  actually moved — no more, no less.
+ *
+ *  This is the invariant that the FX defects all violated without anyone
+ *  noticing, because violating it still produces a balanced entry: the cash and
+ *  the counter-leg were derived from each other, so the trial balance tied while
+ *  the bank account was wrong and the reconciliation was permanently out. A
+ *  balanced entry is not evidence of a correct one, and this is the check that
+ *  tells the two apart. Anything that fails here is a bug in this engine, not a
+ *  bad request. */
+function assertCashLegMatchesBank(
+  postings: PostingLine[],
+  bankAccountId: Id<"accounts">,
+  txAmount: number,
+  txPublicId: string,
+): void {
+  const cash = postings
+    .filter((l) => l.accountId === bankAccountId)
+    .reduce((a, l) => a + (l.baseAmount ?? l.amount), 0);
+  const expected = postings
+    .filter((l) => l.accountId === bankAccountId)
+    .reduce((a, l) => a + l.amount, 0);
+  if (expected !== txAmount) {
+    fail("internal", `Bank line ${txPublicId} moved ${txAmount} but the cash leg posts ${expected}.`, {
+      hint: "This is a bug in Ledger, not in the request — please report it.",
+      details: { bank_line: txAmount, cash_leg: expected, cash_leg_base: cash },
+    });
+  }
+}
+
 /** Match a bank line to a document — records the payment and clears the line. */
 export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "write");
@@ -348,33 +379,64 @@ export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
     tx.date,
   );
   const documentRate = doc.fxRate ?? FX_SCALE;
-  const explicit = body.amount !== undefined ? assertInteger(num(body, "amount"), "amount") : undefined;
-  const movedBase = convertMinor(Math.abs(tx.amount), tx.currency, entity.functionalCurrency, txRate);
+  const explicit =
+    body.amount !== undefined ? asDoc(assertInteger(num(body, "amount"), "amount")) : undefined;
+  const movedBase = txnToBase(
+    absM(asTxn(tx.amount)), tx.currency, entity.functionalCurrency, txRate);
 
   const { applied, appliedBase } = settleAcrossCurrencies({
     baseAmount: movedBase,
-    amountDue: doc.amountDue,
+    amountDue: docDue(doc),
     documentCurrency: doc.currency,
     functionalCurrency: entity.functionalCurrency,
     documentRate,
     explicit,
   });
 
-  if (applied > doc.amountDue) {
+  if (applied > docDue(doc)) {
     fail("overallocated", `${kind} ${doc.number} only has ${formatMinor(doc.amountDue, doc.currency)} outstanding.`, {
       field: "amount",
       hint:
         doc.currency === entity.functionalCurrency
           ? undefined
           : `\`amount\` is read in the ${kind}'s own currency (${doc.currency}), not the statement's.`,
-      details: { amount_due: doc.amountDue, currency: doc.currency, requested: applied },
+      details: { amount_due: doc.amountDue, currency: doc.currency, requested: raw(applied) },
     });
   }
 
-  // An explicit amount says what to clear, so the money booked is that amount at
-  // the document's rate; otherwise the whole statement line is booked.
-  const settledBase = explicit === undefined ? movedBase : appliedBase;
-  const amountTx = convertMinorInverse(settledBase, tx.currency, entity.functionalCurrency, txRate);
+  // Settling a foreign document in full accepts whatever the rate has done
+  // since it was issued. It should not accept an arbitrary difference: that is
+  // a part payment nobody declared, or the wrong document.
+  if (explicit === undefined && doc.currency !== entity.functionalCurrency) {
+    const carrying = docToBase(docDue(doc), doc.currency, entity.functionalCurrency, documentRate);
+    if (settlementIsImplausible(movedBase, carrying)) {
+      fail("implausible_settlement",
+        `This line moved ${formatMinor(raw(movedBase), entity.functionalCurrency)} against a ` +
+        `${formatMinor(doc.amountDue, doc.currency)} balance carried at ` +
+        `${formatMinor(raw(carrying), entity.functionalCurrency)}.`, {
+        field: "amount",
+        hint:
+          `With no \`amount\`, matching settles ${kind} ${doc.number} in full and books the rate ` +
+          `difference to exchange gain or loss. That difference would be more than a quarter of the ` +
+          `balance here, which usually means this is a part payment — send \`amount\` in ${doc.currency} ` +
+          `— or that the line belongs to a different ${kind}.`,
+        details: {
+          moved_base: raw(movedBase), carrying_base: raw(carrying),
+          base_currency: entity.functionalCurrency,
+          amount_due: doc.amountDue, currency: doc.currency,
+        },
+      });
+    }
+  }
+
+  // The cash leg is always what the bank actually moved. It is not derived from
+  // the document, and it is not adjusted to make the entry balance: the whole
+  // point of the FX residual below is to absorb the difference between the cash
+  // and the carrying value. Booking anything else here understates or overstates
+  // the bank account, and the reconciliation is then permanently out by the rate
+  // movement while the trial balance still ties.
+  const settledBase = movedBase;
+  const amountTx = absM(asTxn(tx.amount));
 
   const counter = await requireRole(
     ctx,
@@ -389,8 +451,8 @@ export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
       accountCode: glAccount.code,
       accountRole: glAccount.role,
       description: tx.description,
-      amount: tx.amount > 0 ? amountTx : -amountTx,
-      baseAmount: tx.amount > 0 ? settledBase : -settledBase,
+      amount: tx.amount > 0 ? raw(amountTx) : -raw(amountTx),
+      baseAmount: tx.amount > 0 ? raw(settledBase) : -raw(settledBase),
       currency: tx.currency,
       fxRate: txRate,
       partyId: doc.partyId,
@@ -400,13 +462,15 @@ export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
       accountCode: counter.code,
       accountRole: counter.role,
       description: `${doc.partyName} — ${doc.number}`,
-      amount: tx.amount > 0 ? -applied : applied,
-      baseAmount: tx.amount > 0 ? -appliedBase : appliedBase,
+      amount: tx.amount > 0 ? -raw(applied) : raw(applied),
+      baseAmount: tx.amount > 0 ? -raw(appliedBase) : raw(appliedBase),
       currency: doc.currency,
       fxRate: documentRate,
       partyId: doc.partyId,
     },
   ];
+
+  assertCashLegMatchesBank(postings, glAccount._id, tx.amount, tx.publicId);
 
   // What the bank moved and what the document was carried at can differ once the
   // rate has moved between issue and settlement. That difference is a realized
