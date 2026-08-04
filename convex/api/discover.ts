@@ -123,6 +123,12 @@ export async function discover(_ctx: ReadCtx, _input: OpInput) {
         "For a deployment already running — this one — the UI needs two variables and no database of its " +
         "own: `LEDGER_URL` is the base URL you are calling now without the `/v1`, and `LEDGER_API_KEY` is " +
         "your key. Put both in `web/.env.local`, then `npm run dev` in `web/`.",
+      get_the_url_right:
+        "LEDGER_URL is the deployment's CONVEX_SITE_URL and not its CONVEX_URL. Both are written to the " +
+        "Ledger's .env.local and both are printed when it starts, they differ by one port locally (3211 " +
+        "rather than 3210) and by .convex.site rather than .convex.cloud on Convex's hosting, and only " +
+        "one of them serves /v1. The other answers every request with an empty 404. The URL that returned " +
+        "this document is the right one.",
       caution:
         "That mode has no authentication and cannot have any — there are no accounts, so anyone who can " +
         "open the page can read the books. Keep it on loopback or a private network. For a team, `web/` " +

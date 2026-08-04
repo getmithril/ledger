@@ -108,6 +108,38 @@ export async function POST(request: Request) {
   }
 
   const text = await response.text();
+
+  // A failure with no body did not come from Ledger. Every Ledger response is
+  // JSON, errors included, so an empty 404 means the URL reached something else
+  // that is listening — and that something is nearly always the Convex *client*
+  // endpoint rather than the HTTP actions one. The two differ by a single port
+  // locally (3210 against 3211) and by `.convex.cloud` against `.convex.site`
+  // on Convex's hosting, both are printed side by side when a deployment
+  // starts, and both are reasonably called "the API", so putting the wrong one
+  // in LEDGER_URL is the easiest mistake in this setup to make and the hardest
+  // to see: every request 404s, and the screen said only "HTTP 404" — a status
+  // with no hint attached, which is the exact failure this codebase refuses to
+  // ship anywhere else.
+  if (!response.ok && !text) {
+    const base = normalizeBaseUrl(url);
+    return NextResponse.json(
+      {
+        error: {
+          code: "not_a_ledger",
+          message: `${base} answered HTTP ${response.status} with an empty body, so it is not a Ledger deployment.`,
+          hint:
+            "LEDGER_URL must be the deployment's CONVEX_SITE_URL — its HTTP actions URL — not CONVEX_URL. " +
+            "Locally that is the next port up (3211 rather than 3210); on Convex's hosting it ends in " +
+            ".convex.site rather than .convex.cloud. Both are in the Ledger's own .env.local, and " +
+            "`curl <LEDGER_URL>/v1/discover` answers JSON from the right one.",
+          field: "LEDGER_URL",
+          details: { ledger_url: base, status: response.status },
+        },
+      },
+      { status: 502 },
+    );
+  }
+
   // Ledger's own status and body are passed through unchanged, because its
   // errors carry `code`, `message`, `hint` and `field`, and the UI renders all
   // four. Rewriting them here would replace the documentation with a worse

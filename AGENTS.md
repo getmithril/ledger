@@ -37,6 +37,13 @@ again.
 `.entity.id`. Sending `null` down a path gives you `entity_not_found` naming an
 id of `"null"`, which is the shape of that mistake.
 
+**`LEDGER_URL` is `CONVEX_SITE_URL`, not `CONVEX_URL`.** The Ledger's
+`.env.local` holds both and they look alike — one port apart locally, and
+`.convex.site` against `.convex.cloud` on Convex's hosting — but only
+`CONVEX_SITE_URL` serves `/v1`. Point the UI at the other and every screen
+fails with an empty 404. Whichever one answered `GET /v1/discover` is the one
+to use, and `npm run setup` copies it across for you.
+
 **Read the `hint`.** Every error carries a stable `code`, a `message`, the
 `field` that was wrong, and a `hint` saying what to do instead. It is written
 for you and it is usually the whole answer — an unbalanced entry tells you the
