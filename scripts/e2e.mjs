@@ -449,10 +449,34 @@ assertLedger("bank charge books to fees", categorized?.journal_entry, {
   1010: -12_500,
 });
 
+// Equipment bought on a vendor bill and paid by wire. The cash entry debits
+// payables, not the asset, so the cash flow statement below has to read through
+// the settlement to the bill to know this was capital expenditure.
+const capexBill = await expectOk("bill for equipment", "POST", `/v1/entities/${US}/bills`, {
+  vendor: "Bay Area Components",
+  issue_date: "2025-03-02",
+  lines: [{ account: "1500", amount: 300_000, description: "Workstation" }],
+});
+
+await expectOk("import the wire that paid for it", "POST", `/v1/entities/${US}/bank-transactions`, {
+  bank_account: bank?.id,
+  transactions: [
+    { date: "2025-03-05", amount: -300_000, description: "WIRE BAY AREA COMPONENTS", external_id: "btx-3" },
+  ],
+});
+const capexLines = await expectOk("find the wire", "GET", `/v1/entities/${US}/bank-transactions?status=unmatched`);
+const capexLine = (capexLines?.data ?? []).find((t) => t.external_id === "btx-3");
+await expectOk(
+  "match the wire to the equipment bill",
+  "POST",
+  `/v1/entities/${US}/bank-transactions/${capexLine?.id}/match`,
+  { bill: capexBill?.id },
+);
+
 const recon = await expectOk("reconcile the account", "POST", `/v1/entities/${US}/reconciliations`, {
   bank_account: bank?.id,
   statement_date: "2025-03-31",
-  statement_balance: 1_286_300 + 543_150 - 12_500,
+  statement_balance: 1_286_300 + 543_150 - 12_500 - 300_000,
 });
 eq("bank reconciles exactly", recon?.status, "balanced");
 
@@ -468,7 +492,19 @@ eq("revenue for the quarter", revenueSection?.total, 1_700_000);
 const bs = await expectOk("balance sheet", "GET", `/v1/entities/${US}/reports/balance-sheet?as_of=2025-03-31`);
 eq("balance sheet balances", bs?.check?.balanced, true);
 
-await expectOk("cash flow", "GET", `/v1/entities/${US}/reports/cash-flow?period=2025-Q1`);
+const cf = await expectOk("cash flow", "GET", `/v1/entities/${US}/reports/cash-flow?period=2025-Q1`);
+const cfSection = (key) => cf?.sections?.find((s) => s.key === key);
+eq("equipment paid through payables still counts as investing", cfSection("investing")?.total, -300_000);
+check(
+  "and it is named by the asset account, not by payables",
+  /1500/.test(cfSection("investing")?.rows?.[0]?.label ?? ""),
+  cfSection("investing")?.rows,
+);
+eq(
+  "the three activities still add up to the movement in cash",
+  cfSection("operating")?.total + cfSection("investing")?.total + cfSection("financing")?.total,
+  cf?.net_change,
+);
 const arAging = await expectOk("AR aging", "GET", `/v1/entities/${US}/reports/ar-aging?as_of=2025-03-31`);
 eq("nothing outstanding after both invoices paid", arAging?.totals?.total, 0);
 
@@ -655,6 +691,26 @@ const missingRate = await expectError(
   },
 );
 check("the FX error tells you how to fix it", /fx-rates/.test(missingRate?.hint ?? ""), missingRate?.hint);
+
+// A hotel folio in a foreign currency: 397.00 + 39.00 EUR. Each line translates
+// to a half-Rappen and rounds up (379.135 → 379.14, 37.245 → 37.25) while the
+// 436.00 payable translates to 416.38 — so the lines add up to one Rappen more
+// than the vendor is owed. The payable is the number that must not move.
+const fxRounding = await expectOk("multi-line foreign bill whose lines round past its total", "POST", `/v1/entities/${CH}/bills`, {
+  vendor: "Foreign SaaS Ltd",
+  issue_date: "2025-03-16",
+  currency: "EUR",
+  lines: [
+    { account: "6500", amount: 39_700, description: "Übernachtung" },
+    { account: "6700", amount: 3_900, description: "Frühstück" },
+  ],
+});
+eq("the bill still owes the vendor its own currency amount", fxRounding?.amount_due, 43_600);
+assertLedger("the remainder lands on the largest line, not on the payable", fxRounding?.journal_entry, {
+  6500: 37_913, // 379.135 → 379.14, less the one-Rappen remainder
+  6700: 3_725,  // 37.245 → 37.25
+  2000: -41_638, // 436.00 EUR translated once, as a whole
+});
 
 section("Swiss entity — credit note");
 

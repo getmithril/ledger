@@ -19,7 +19,7 @@
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
-import { assertInteger, taxInGross, taxOnNet } from "../lib/money";
+import { assertInteger, convertMinor, taxInGross, taxOnNet } from "../lib/money";
 import { asObject, bool, enumOf, num, optNum, optRecord, optStr, rejectUnknown, str } from "../lib/request";
 import type { ReadCtx } from "../model/context";
 import type { PostingLine } from "../model/posting";
@@ -196,6 +196,10 @@ export async function buildPostings(
   // purchase. The counter-account takes the opposite side.
   const lineSign = side === "sales" ? -1 : 1;
 
+  // Which postings are document lines rather than the tax or counter postings —
+  // the ones allowed to absorb an FX rounding remainder. See `absorbFxRounding`.
+  const documentLines: number[] = [];
+
   let counterTotal = 0;
 
   for (const l of lines) {
@@ -208,6 +212,7 @@ export async function buildPostings(
     const lineAmount = l.netAmount + capitalizedTax;
 
     if (lineAmount !== 0) {
+      documentLines.push(postings.length);
       postings.push({
         accountId: l.accountId,
         accountCode: l.accountCode,
@@ -330,7 +335,52 @@ export async function buildPostings(
     });
   }
 
+  absorbFxRounding(postings, documentLines, entity.functionalCurrency);
   return postings;
+}
+
+/**
+ * Make a foreign-currency document's translated lines add up.
+ *
+ * Every posting is translated on its own, and rounding each one to the minor
+ * unit is not additive: a GBP folio of 396.00 + 39.60 translates to 530.32 +
+ * 53.03 = 583.35, while the 435.60 payable it creates translates to 583.36. The
+ * amounts in the document's own currency sum to zero exactly, so the entry *is*
+ * balanced — but the posting engine checks the base amounts and would reject a
+ * perfectly ordinary two-line hotel bill, with an error the caller has no way to
+ * act on short of falsifying the vendor's line amounts.
+ *
+ * The payable is the number that must not move: it is what the vendor is owed,
+ * what settlement will clear, and what the aging report carries. So the
+ * remainder goes onto the document lines instead, largest first — the same
+ * convention `allocateProportionally` uses, and the one an accountant would use
+ * by hand. Tax postings are left alone: their base amounts feed the tax return.
+ */
+function absorbFxRounding(postings: PostingLine[], documentLines: number[], functionalCurrency: string): void {
+  if (documentLines.length === 0) return;
+
+  const baseOf = (l: PostingLine) =>
+    l.baseAmount ?? (l.currency === functionalCurrency || l.fxRate === undefined
+      ? l.amount
+      : convertMinor(l.amount, l.currency, functionalCurrency, l.fxRate));
+
+  let residual = -postings.reduce((a, l) => a + baseOf(l), 0);
+  if (residual === 0) return;
+
+  // One minor unit at a time onto the biggest lines, so a large document with
+  // many lines never concentrates the whole remainder in one place.
+  const order = [...documentLines].sort((a, b) => Math.abs(postings[b].amount) - Math.abs(postings[a].amount));
+  for (const i of order) {
+    postings[i].baseAmount = baseOf(postings[i]);
+  }
+  const step = residual < 0 ? -1 : 1;
+  let k = 0;
+  while (residual !== 0) {
+    const p = postings[order[k % order.length]];
+    p.baseAmount = (p.baseAmount ?? 0) + step;
+    residual -= step;
+    k++;
+  }
 }
 
 function joinDescription(prefix?: string, own?: string): string | undefined {

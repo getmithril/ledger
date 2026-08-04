@@ -15,7 +15,7 @@
 import type { Doc, Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
 import { assertDate, daysBetween, resolveRange } from "../lib/dates";
-import { FX_SCALE, convertMinor, formatMinor } from "../lib/money";
+import { FX_SCALE, allocateProportionally, convertMinor, formatMinor } from "../lib/money";
 import { getJurisdiction } from "../jurisdictions";
 import { loadEntity, requireScope, type ReadCtx } from "../model/context";
 import { debitCredit } from "../model/posting";
@@ -520,7 +520,22 @@ export async function cashFlow(ctx: ReadCtx, input: OpInput) {
   };
   let netCash = 0;
 
-  for (const entryLines of byEntry.values()) {
+  // Paying a bill debits accounts payable, not the account the bill was for. So
+  // the other side of the cash entry has to be read through to the document it
+  // settled, or a laptop bought on a vendor bill lands in operating activities
+  // and investing activities stays permanently empty — which is exactly what
+  // happens on the flow this API recommends (record bill → match bank line).
+  const entriesByPublicId = new Map(
+    (
+      await ctx.db
+        .query("journalEntries")
+        .withIndex("by_entity_date", (q) => q.eq("entityId", entity._id).gte("date", range.from).lte("date", range.to))
+        .collect()
+    ).map((e) => [e.publicId, e] as const),
+  );
+  const settledCache = new Map<string, { accountId: Id<"accounts">; weight: number }[]>();
+
+  for (const [entryPublicId, entryLines] of byEntry) {
     const cashLines = entryLines.filter((l) => cashAccountIds.has(l.accountId));
     if (cashLines.length === 0) continue;
     const cashMovement = cashLines.reduce((a, l) => a + l.baseAmount, 0);
@@ -533,14 +548,32 @@ export async function cashFlow(ctx: ReadCtx, input: OpInput) {
       const account = accounts.get(other.accountId);
       if (!account) continue;
       const share = Math.round((cashMovement * Math.abs(other.baseAmount)) / weightTotal);
-      const bucket =
-        account.subtype === "fixed_asset"
-          ? categories.investing
-          : account.type === "equity" || account.subtype === "long_term_liability" || account.subtype === "credit_card"
-            ? categories.financing
-            : categories.operating;
-      const label = `${account.code} ${account.name}`;
-      bucket.set(label, (bucket.get(label) ?? 0) + share);
+
+      let parts: { account: Doc<"accounts">; amount: number }[] = [{ account, amount: share }];
+      if (isControlAccount(account)) {
+        const composition = await settledComposition(
+          ctx, entriesByPublicId.get(entryPublicId), accounts, cashAccountIds, settledCache,
+        );
+        if (composition.length > 0) {
+          const split = allocateProportionally(share, composition.map((c) => c.weight));
+          parts = composition
+            .map((c, i) => ({ account: accounts.get(c.accountId)!, amount: split[i] }))
+            .filter((p) => p.account !== undefined);
+        }
+      }
+
+      for (const part of parts) {
+        const bucket =
+          part.account.subtype === "fixed_asset"
+            ? categories.investing
+            : part.account.type === "equity" ||
+                part.account.subtype === "long_term_liability" ||
+                part.account.subtype === "credit_card"
+              ? categories.financing
+              : categories.operating;
+        const label = `${part.account.code} ${part.account.name}`;
+        bucket.set(label, (bucket.get(label) ?? 0) + part.amount);
+      }
     }
   }
 
@@ -572,6 +605,76 @@ export async function cashFlow(ctx: ReadCtx, input: OpInput) {
     closing_cash: opening + netCash,
     closing_cash_formatted: formatMinor(opening + netCash, entity.functionalCurrency),
   };
+}
+
+function isControlAccount(account: Doc<"accounts">): boolean {
+  return account.role === "accounts_payable" || account.role === "accounts_receivable";
+}
+
+/**
+ * What the payables or receivables movement on a cash entry actually bought or
+ * sold, as account weights taken from the settled document's own journal entry.
+ *
+ * Returns an empty list when the link cannot be followed — a payment on account
+ * with no allocation, a manual journal straight to the control account — and the
+ * caller then falls back to classifying by the control account itself.
+ */
+async function settledComposition(
+  ctx: ReadCtx,
+  entry: Doc<"journalEntries"> | undefined,
+  accounts: Map<Id<"accounts">, Doc<"accounts">>,
+  cashAccountIds: Set<Id<"accounts">>,
+  cache: Map<string, { accountId: Id<"accounts">; weight: number }[]>,
+): Promise<{ accountId: Id<"accounts">; weight: number }[]> {
+  if (!entry?.sourceId) return [];
+  const key = `${entry.sourceType}:${entry.sourceId}`;
+  const cached = cache.get(key);
+  if (cached) return cached;
+
+  const documents: { type: "bill" | "invoice"; id: string }[] = [];
+  if (entry.sourceType === "bank_match") {
+    const tx = await ctx.db
+      .query("bankTransactions")
+      .withIndex("by_public_id", (q) => q.eq("publicId", entry.sourceId!))
+      .unique();
+    if (tx && tx.matchedId && (tx.matchedType === "bill" || tx.matchedType === "invoice")) {
+      documents.push({ type: tx.matchedType, id: tx.matchedId });
+    }
+  } else if (entry.sourceType === "payment") {
+    const payment = await ctx.db
+      .query("payments")
+      .withIndex("by_public_id", (q) => q.eq("publicId", entry.sourceId!))
+      .unique();
+    for (const a of payment?.allocations ?? []) {
+      if (a.documentType === "bill" || a.documentType === "invoice") {
+        documents.push({ type: a.documentType, id: a.documentId });
+      }
+    }
+  }
+
+  const weights = new Map<Id<"accounts">, number>();
+  for (const d of documents) {
+    const doc =
+      d.type === "bill"
+        ? await ctx.db.query("bills").withIndex("by_public_id", (q) => q.eq("publicId", d.id)).unique()
+        : await ctx.db.query("invoices").withIndex("by_public_id", (q) => q.eq("publicId", d.id)).unique();
+    if (!doc?.journalEntryId) continue;
+    const docLines = await ctx.db
+      .query("journalLines")
+      .withIndex("by_entry", (q) => q.eq("journalEntryId", doc.journalEntryId!))
+      .collect();
+    for (const l of docLines) {
+      const account = accounts.get(l.accountId);
+      if (!account || isControlAccount(account) || cashAccountIds.has(l.accountId)) continue;
+      weights.set(l.accountId, (weights.get(l.accountId) ?? 0) + Math.abs(l.baseAmount));
+    }
+  }
+
+  const composition = [...weights.entries()]
+    .filter(([, weight]) => weight !== 0)
+    .map(([accountId, weight]) => ({ accountId, weight }));
+  cache.set(key, composition);
+  return composition;
 }
 
 // ------------------------------------------------------------------ overview
