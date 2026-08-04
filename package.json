@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Ledger — an agent-native bookkeeping API. QuickBooks for agents.",
-  "license": "Apache-2.0",
+  "license": "AGPL-3.0-only",
   "author": "Max Martinez Ruts",
   "homepage": "https://github.com/getmithril/ledger#readme",
   "repository": {

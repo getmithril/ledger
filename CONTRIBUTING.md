@@ -103,4 +103,5 @@ For anything with a security impact, do **not** open a public issue. See
 ## Licence
 
 By contributing, you agree that your contributions are licensed under the
-[Apache License 2.0](LICENSE), the same licence that covers the project.
+[GNU Affero General Public License v3.0](LICENSE), the same licence that covers
+the project.

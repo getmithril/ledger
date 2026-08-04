@@ -6,13 +6,13 @@ invoices, bills, payments, credit notes, expenses, bank reconciliation,
 financial statements, tax returns — with the conventions chosen for a caller
 that reads the error message instead of the docs site.
 
-Runs on [Convex](https://convex.dev). Apache-2.0 — run it yourself, in whatever
+Runs on [Convex](https://convex.dev). AGPL-3.0 — run it yourself, in whatever
 region you pick. The deployment we operate runs in the EU (`eu-west-1`,
 Ireland) and is not open to the public yet; until it is, "run it yourself"
 below is the only way in, and it takes about a minute.
 
 [![CI](https://github.com/getmithril/ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/getmithril/ledger/actions/workflows/ci.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
 ## Run it yourself
 
@@ -383,8 +383,15 @@ Everyone participating is expected to follow the
 
 ## Licence
 
-[Apache License 2.0](LICENSE). You may use, modify, self-host and redistribute
-Ledger, including commercially. The licence includes an express patent grant.
+[GNU Affero General Public License v3.0](LICENSE). You may use, modify,
+self-host and redistribute Ledger, including commercially, and there is no user
+cap, seat count or feature gate anywhere in it.
+
+The one obligation the AGPL adds over a permissive licence is reciprocity: if
+you modify Ledger and let others use it over a network, those users are
+entitled to your modified source. Running it unmodified, or modifying it for
+your own books, triggers nothing. If your circumstances make that impractical,
+a commercial licence is available — write to us.
 
 Ledger is bookkeeping software, not accounting advice. The jurisdiction packs
 encode our reading of each country's rules and are provided **as is, without
