@@ -6,19 +6,20 @@ The conventions below exist for that reason.
 
 ## Getting set up
 
-You need Node 20+ and a free [Convex](https://convex.dev) account.
+You need Node 20+. No account, and nothing to provision.
 
 ```bash
 git clone https://github.com/getmithril/ledger.git
 cd ledger
 npm install
-npx convex dev          # creates a personal dev deployment, writes .env.local
+npx convex dev          # "Start without an account", writes .env.local
 ```
 
-`npx convex dev` provisions a deployment under your own account and writes
-`CONVEX_DEPLOYMENT`, `CONVEX_URL` and `CONVEX_SITE_URL` into `.env.local`. See
-[`.env.example`](.env.example) for what those mean. Leave it running — it hot
-pushes on save.
+That runs the Convex backend locally as a child of `npx convex dev` and writes
+`CONVEX_DEPLOYMENT` (`anonymous:…`), `CONVEX_URL` and `CONVEX_SITE_URL` into
+`.env.local` — loopback URLs on ports chosen from whatever is free. See
+[`.env.example`](.env.example) for what those mean. Leave it running: it hot
+pushes on save, and the backend stops when it does.
 
 In a second terminal:
 

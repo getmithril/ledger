@@ -16,8 +16,8 @@ keep in step with the values it implies.
 
 | | **Solo** | **Accounts** |
 | --- | --- | --- |
-| Who it's for | you, self-hosting | a team, our cloud |
-| Setup | two environment variables | a Convex project + sign-in |
+| Who it's for | you, on your own machine | a team |
+| Setup | two environment variables | a Convex deployment + sign-in |
 | Auth | none — possession of the page | email/password, Google |
 | Multi-user | no | invitations, roles, per-user entity scoping |
 | Holds the key | `app/api/ledger/route.ts` | `convex/ledger.ts` |
@@ -30,8 +30,12 @@ the only place the difference exists.
 ```bash
 cd web
 npm install
-LEDGER_URL=https://your-ledger.convex.site LEDGER_API_KEY=lk_live_… npm run dev
+LEDGER_URL=http://127.0.0.1:3211 LEDGER_API_KEY=lk_live_… npm run dev
 ```
+
+`LEDGER_URL` is the Ledger deployment's `CONVEX_SITE_URL` — a loopback address
+when it runs locally, which is the documented way to run it, so read the port
+out of the Ledger's own `.env.local` rather than copying the one above.
 
 That is the whole of it. No Convex project, no account, no connect screen — the
 app opens on your books. Put the two variables in `.env.local` to stop typing
@@ -133,8 +137,11 @@ however you already talk to them.
 Solo mode needs nothing but Node and the two environment variables above. What
 follows is for running the **accounts** shape yourself.
 
-You need a Convex account and nothing else. No mail provider, no OAuth client,
-no object store.
+You need a Convex deployment for this app to keep its accounts in, and nothing
+else — no mail provider, no OAuth client, no object store. `npx convex dev` in
+`web/` will run one locally without an account, the same as Ledger itself does;
+a deployment reachable by more than one person is the reason to use a hosted
+one here.
 
 `npx convex dev` writes `CONVEX_DEPLOYMENT` and `NEXT_PUBLIC_CONVEX_URL` into
 `.env.local`. The rest live on the deployment rather than in the file, because
@@ -240,7 +247,7 @@ API key management. All are in the API; none have a screen yet.
 npm run typecheck
 npx tsc --noEmit -p convex/tsconfig.json
 npm run build                                    # accounts mode
-LEDGER_URL=https://x.convex.site LEDGER_API_KEY=x npm run build   # solo mode
+LEDGER_URL=http://127.0.0.1:3211 LEDGER_API_KEY=x npm run build   # solo mode
 ```
 
 Build both. They exercise different trees: solo mode has no Convex client, so a

@@ -22,15 +22,42 @@ import { ConvexError } from "convex/values";
  * connect screen into a message rather than a request to a host that isn't
  * there.
  */
+/**
+ * The scheme to assume when somebody typed a host with none.
+ *
+ * `https` everywhere, because a Ledger URL carries an API key and defaulting to
+ * `http` would send it in the clear — except on loopback, where the request
+ * never leaves the machine and there is nothing to intercept. That exception is
+ * not a convenience: the documented way to run Ledger is a local deployment on
+ * `127.0.0.1`, which is served over plain HTTP and has no certificate to
+ * present, so without it the normal setup fails at the connect screen with a
+ * message about a URL that was correct.
+ *
+ * The host is read by parsing rather than by matching the string, so that
+ * `127.0.0.1.evil.test` — which starts with a loopback address and is not one —
+ * is judged on its hostname like anything else.
+ */
+function defaultScheme(hostAndPath: string): "http" | "https" {
+  let hostname: string;
+  try {
+    hostname = new URL(`http://${hostAndPath}`).hostname;
+  } catch {
+    return "https";
+  }
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]" ? "http" : "https";
+}
+
 export function normalizeBaseUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) throw new ConvexError("Enter the Ledger URL.");
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `${defaultScheme(trimmed)}://${trimmed}`;
   let url: URL;
   try {
     url = new URL(withScheme);
   } catch {
-    throw new ConvexError(`"${raw}" is not a URL. It looks like https://your-deployment.convex.site.`);
+    throw new ConvexError(
+      `"${raw}" is not a URL. It is the Ledger's CONVEX_SITE_URL — http://127.0.0.1:3211 for one running locally.`,
+    );
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new ConvexError("The Ledger URL must be http or https.");

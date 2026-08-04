@@ -6,28 +6,35 @@ invoices, bills, payments, credit notes, expenses, bank reconciliation,
 financial statements, tax returns — with the conventions chosen for a caller
 that reads the error message instead of the docs site.
 
-Runs on [Convex](https://convex.dev). AGPL-3.0 — run it yourself, in whatever
-region you pick. The deployment we operate runs in the EU (`eu-west-1`,
-Ireland) and is not open to the public yet; until it is, "run it yourself"
-below is the only way in, and it takes about a minute.
+Runs on [Convex](https://convex.dev). AGPL-3.0 — run it yourself, on your own
+machine, with no account anywhere and nothing leaving the laptop. That is the
+path documented below and it takes about a minute. If you would rather not run
+it at all, the deployment we operate is in the EU (`eu-west-1`, Ireland) and is
+not open to the public yet — write to us.
 
 [![CI](https://github.com/getmithril/ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/getmithril/ledger/actions/workflows/ci.yml)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
 ## Run it yourself
 
-You need Node 20+ and a free Convex account. Nothing else — no database to
+You need Node 20+. Nothing else — no account, no signup, no database to
 provision, no container to run.
 
 ```bash
 git clone https://github.com/getmithril/ledger.git
 cd ledger
 npm install
-npx convex dev            # provisions a deployment, writes .env.local
+npx convex dev            # pick "Start without an account (run Convex locally)"
 ```
 
-`npx convex dev` prints your deployment's HTTP endpoint and leaves a watcher
-running that pushes on save. That endpoint is your API base URL:
+That runs the Convex backend as a process on your machine, keeps its data in
+`.convex/` next to the checkout, and writes the two URLs it chose into
+`.env.local`. An agent installing this without a TTY gets the local backend by
+default; `CONVEX_AGENT_MODE=anonymous` makes it explicit. Both only decide the
+**first** run — once `.env.local` names a deployment, that deployment is used.
+
+The HTTP endpoint is your API base URL. Its port is picked at startup from
+whatever is free, so read it rather than assuming it:
 
 ```bash
 export LEDGER=$(grep CONVEX_SITE_URL .env.local | cut -d= -f2)
@@ -37,10 +44,25 @@ curl $LEDGER/v1/discover
 `/v1/discover` needs no key and describes the entire API — that is the intended
 first call, for you and for an agent.
 
-To deploy to production, `npx convex deploy`. Pick your region when you create
-the Convex project; the hosted Ledger runs in Ireland, but nothing in the code
-assumes that. See [`.env.example`](.env.example) for what the environment
-variables mean.
+Leave `npx convex dev` running. The backend is a child of that process, so the
+API is up only while it is, and it pushes your edits on save. See
+[`.env.example`](.env.example) for what the variables mean.
+
+### Past your own machine
+
+A local deployment has no public URL. For books driven by an agent on the same
+machine that is the right default, and it is the whole of what most people
+need. When it isn't:
+
+- **Run the backend yourself.** Convex's backend is open source and the same
+  binary the local path already runs — put it behind Postgres and a host you
+  pick, still with no account. Their [self-hosting
+  guide](https://github.com/get-convex/convex-backend/blob/main/self-hosted/README.md)
+  is the reference; the operations are yours.
+- **Have us run it.** EU, `eu-west-1`. Not open to the public yet — write to us.
+
+`npx convex deploy` also works if you happen to have a Convex account, but
+nothing here needs one.
 
 ```bash
 npm test                  # unit tests over the pure layers, no deployment needed

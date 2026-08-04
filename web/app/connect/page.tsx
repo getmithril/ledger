@@ -134,13 +134,16 @@ function Connect() {
             <span className="eyebrow">Ledger URL</span>
             <span className="block subtle text-xs mt-0.5 mb-1.5">
               The deployment&rsquo;s HTTP endpoint — <code className="text-[11.5px]">npx convex dev</code>{" "}
-              prints it, and it ends in <code className="text-[11.5px]">.convex.site</code>.
+              prints it, and writes it to its{" "}
+              <code className="text-[11.5px]">.env.local</code> as{" "}
+              <code className="text-[11.5px]">CONVEX_SITE_URL</code>. A local one is a{" "}
+              <code className="text-[11.5px]">127.0.0.1</code> address.
             </span>
             <div className="field">
               <input
                 value={baseUrl}
                 onChange={(e) => setBaseUrl(e.target.value)}
-                placeholder="https://your-deployment.convex.site"
+                placeholder="http://127.0.0.1:3211"
                 autoFocus
                 required
                 spellCheck={false}

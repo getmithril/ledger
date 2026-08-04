@@ -251,7 +251,9 @@ export const connect = action({
     }).catch(() => null);
     if (!probe) {
       throw new ConvexError(
-        `Couldn't reach ${baseUrl}. Check the URL — it looks like https://your-deployment.convex.site.`,
+        `Couldn't reach ${baseUrl}. Check the URL — it is the Ledger's CONVEX_SITE_URL, ` +
+          `http://127.0.0.1:3211 for one running locally. A local one only answers while ` +
+          `its \`npx convex dev\` is running, and only from the machine it runs on.`,
       );
     }
     if (probe.status === 401) {
@@ -314,7 +316,9 @@ export const bootstrap = action({
     }).catch(() => null);
     if (!response) {
       throw new ConvexError(
-        `Couldn't reach ${baseUrl}. Check the URL — it looks like https://your-deployment.convex.site.`,
+        `Couldn't reach ${baseUrl}. Check the URL — it is the Ledger's CONVEX_SITE_URL, ` +
+          `http://127.0.0.1:3211 for one running locally. A local one only answers while ` +
+          `its \`npx convex dev\` is running, and only from the machine it runs on.`,
       );
     }
 
@@ -332,7 +336,7 @@ export const bootstrap = action({
         throw new ConvexError(
           `${baseUrl} is reachable but has no /v1 routes, so it isn't a Ledger deployment. ` +
             "Check you haven't pasted this app's own Convex URL — the Ledger's is a different " +
-            "deployment, and its endpoint ends in .convex.site.",
+            "deployment, with its own CONVEX_SITE_URL and its own port.",
         );
       }
       const message = body?.error?.message ?? `${baseUrl} answered HTTP ${response.status}.`;

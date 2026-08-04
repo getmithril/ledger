@@ -120,7 +120,9 @@ export async function POST(request: Request) {
         error: {
           code: "bad_gateway",
           message: `${normalizeBaseUrl(url)} did not return JSON (HTTP ${response.status}).`,
-          hint: "Check that LEDGER_URL points at a Ledger deployment — its endpoint ends in .convex.site.",
+          hint:
+            "Check that LEDGER_URL points at a Ledger deployment — it is that deployment's " +
+            "CONVEX_SITE_URL, http://127.0.0.1:3211 for one running locally.",
         },
       },
       { status: 502 },
