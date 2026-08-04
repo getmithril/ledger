@@ -5,6 +5,7 @@
 // immediately; a rounding rule that is half-even instead of half-up produces
 // books that balance perfectly and are wrong by a rappen a quarter.
 
+import { readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   allocateProportionally,
@@ -22,7 +23,10 @@ import { LedgerError } from "../lib/errors";
 import { CH } from "../jurisdictions/ch";
 import { US } from "../jurisdictions/us";
 import { getJurisdiction, listJurisdictions } from "../jurisdictions";
-import { matchRoute, allowedMethods, suggestRoutes, ROUTES } from "../api/routes";
+import { acceptedQueryParams, matchRoute, allowedMethods, suggestRoutes, ROUTES, type MatchedRoute } from "../api/routes";
+import { rejectUnknownQuery } from "../lib/request";
+import { ACCOUNT_SUBTYPES, DEFAULT_SUBTYPE, resolveSubtype } from "../ops/accounts";
+import { PNL_SECTIONS } from "../ops/reports";
 import { matchesDimensions, parseDimensionFilter } from "../model/dimensions";
 import { MUTATION_OPS, QUERY_OPS } from "../api/registry";
 import type { TaxAggregate } from "../jurisdictions/types";
@@ -559,3 +563,138 @@ describe("inverse conversion", () => {
     expect(convertMinorInverse(76_388, "JPY", "USD", 643_000)).toBe(118_799);
   });
 });
+
+describe("account subtypes", () => {
+  it("defaults from the type instead of leaving the account unreportable", () => {
+    expect(resolveSubtype("expense", undefined)).toBe("operating_expense");
+    expect(resolveSubtype("income", undefined)).toBe("other_income");
+    expect(resolveSubtype("asset", undefined)).toBe("other_current_asset");
+    for (const type of ["asset", "liability", "equity", "income", "expense"] as const) {
+      expect(ACCOUNT_SUBTYPES[type], `${type} default is not in its own vocabulary`).toContain(
+        DEFAULT_SUBTYPE[type],
+      );
+    }
+  });
+
+  it("rejects a subtype that belongs to another type, and says which are valid", () => {
+    // "fixed_asset" is real, but not on an expense account. A silent accept
+    // here is an expense that reports as neither.
+    try {
+      resolveSubtype("expense", "fixed_asset");
+      expect.unreachable("expected a rejection");
+    } catch (e) {
+      expect(e).toBeInstanceOf(LedgerError);
+      const body = (e as LedgerError).body;
+      expect(body.code).toBe("invalid_field");
+      expect(body.field).toBe("subtype");
+      expect(body.hint).toContain("operating_expense");
+    }
+  });
+
+  it("covers every subtype the jurisdiction packs actually use", () => {
+    // The packs seed accounts directly rather than through createAccount, so
+    // a subtype used there but missing here would be a chart the API cannot
+    // reproduce by hand.
+    for (const pack of [US, CH]) {
+      for (const a of pack.accounts) {
+        expect(
+          (ACCOUNT_SUBTYPES[a.type] as readonly string[]).includes(a.subtype),
+          `${pack.code} ${a.code} uses subtype "${a.subtype}" which is not valid for a ${a.type}`,
+        ).toBe(true);
+      }
+    }
+  });
+});
+
+describe("income statement sections", () => {
+  it("every income and expense subtype has a line to appear on", () => {
+    // The P&L and the balance sheet are the same result computed two ways, and
+    // the balance sheet counts an account whatever its subtype. A subtype with
+    // no section is therefore not a cosmetic gap — it is a P&L that disagrees
+    // with the balance sheet and still passes every balance check.
+    const placed = new Set(Object.values(PNL_SECTIONS).flat());
+    for (const subtype of [...ACCOUNT_SUBTYPES.income, ...ACCOUNT_SUBTYPES.expense]) {
+      expect(placed, `subtype "${subtype}" appears on no line of the income statement`).toContain(subtype);
+    }
+  });
+});
+
+describe("query parameters", () => {
+  it("rejects an unknown parameter and suggests the one that was meant", () => {
+    try {
+      rejectUnknownQuery({ as_at: "2025-12-31" }, ["as_of", "period"], "GET /reports/ap-aging");
+      expect.unreachable("expected a rejection");
+    } catch (e) {
+      expect(e).toBeInstanceOf(LedgerError);
+      const body = (e as LedgerError).body;
+      expect(body.code).toBe("invalid_field");
+      expect(body.field).toBe("as_at");
+      expect(body.hint).toContain("did you mean `as_of`");
+    }
+  });
+
+  it("lets declared and ambient parameters through", () => {
+    const route = matchRoute("GET", "/v1/entities/ent_a/reports/ap-aging");
+    const accepted = acceptedQueryParams((route as MatchedRoute).route);
+    expect(accepted).toContain("as_of");
+    expect(accepted).toContain("dry_run");
+    expect(() => rejectUnknownQuery({ as_of: "2025-12-31" }, accepted, "x")).not.toThrow();
+  });
+
+  it("declares every parameter the implementation reads", () => {
+    // The route table is what /v1/discover publishes and now also what the
+    // HTTP layer enforces, so a parameter an op reads but the table does not
+    // declare is one that 400s in production while appearing to work here.
+    const byFn = queryParamsReadByFunction();
+    const implOf = opImplementations();
+    for (const route of ROUTES) {
+      // Most ops are `name: module.name`; a few share one implementation
+      // through a lambda, and a couple are re-exported under their own name.
+      const read = byFn[implOf[route.op] ?? route.op];
+      if (!read) continue;
+      const declared = acceptedQueryParams(route);
+      for (const p of read) {
+        expect(declared, `${route.method} ${route.path} reads \`${p}\` but does not declare it`).toContain(p);
+      }
+    }
+  });
+});
+
+/** op name → the name of the function that actually implements it, following
+ *  the one-line lambdas the registry uses to share an implementation. */
+function opImplementations(): Record<string, string> {
+  const src = readFileSync(new URL("../api/registry.ts", import.meta.url), "utf8");
+  const out: Record<string, string> = {};
+  for (const m of src.matchAll(/^ {2}(\w+):\s*(?:\([\w, ]*\) =>\s*)?\w+\.(\w+)/gm)) {
+    out[m[1]] = m[2];
+  }
+  return out;
+}
+
+/** Every `input.query.x` an op reads, by function name, straight from the source. */
+function queryParamsReadByFunction(): Record<string, string[]> {
+  const dir = new URL("../ops/", import.meta.url);
+  const out: Record<string, string[]> = {};
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".ts"))) {
+    const src = readFileSync(new URL(file, dir), "utf8");
+    const parts = src.split(/\nexport async function (\w+)/);
+    for (let i = 1; i < parts.length; i += 2) {
+      const [name, body] = [parts[i], parts[i + 1]];
+      const found = new Set([...body.matchAll(/input\.query\.(\w+)/g)].map((m) => m[1]));
+      if (/const q = input\.query/.test(body)) {
+        // `q` is also the name Convex index builders take, so drop their methods.
+        const INDEX_BUILDER = ["eq", "gt", "gte", "lt", "lte", "neq", "field", "order"];
+        for (const m of body.matchAll(/(?<![\w.])q\.(\w+)/g)) {
+          if (!INDEX_BUILDER.includes(m[1])) found.add(m[1]);
+        }
+      }
+      // Pagination is read inside readLimit/pageOf rather than by name here.
+      if (/readLimit\(|pageOf\(/.test(body)) {
+        found.add("limit");
+        found.add("cursor");
+      }
+      if (found.size) out[name] = [...found];
+    }
+  }
+  return out;
+}

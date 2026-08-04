@@ -82,7 +82,9 @@ out regardless of which endpoint wrote the entry.
 plain-language `message`, a `hint` saying what to do instead, and the exact
 `field` that was wrong. An unbalanced entry returns the debit total, the credit
 total and the difference. A misspelled field name returns the field you
-probably meant.
+probably meant — in the query string as well as the body, because
+`?as_at=2025-12-31` on a report that reads `as_of` would otherwise return a
+clean 200 describing today.
 
 **Accounts are addressable by role.** `"role:accounts_receivable"` resolves to
 1200 on a US chart and 1100 on a Swiss one, so the same posting code works in
@@ -224,13 +226,15 @@ seam for a tool that does this later; nothing in the ledger fills it.
 
 ## Testing
 
-`npm test` — 55 unit tests over the arithmetic and the jurisdiction packs, and
+`npm test` — 62 unit tests over the arithmetic and the jurisdiction packs, and
 no deployment needed: rounding conventions, tax extraction round-trips, period
 parsing across year boundaries, UID check digits, MWST box layout, dimension
-filter semantics, cross-currency settlement, route matching, and a check that
-the route table and the op registry cannot drift apart.
+filter semantics, cross-currency settlement, route matching, a check that the
+route table and the op registry cannot drift apart, another that no query
+parameter an endpoint reads is missing from the route table, and one that every
+account subtype has a line of the income statement to appear on.
 
-`npm run e2e` — 304 assertions against a live deployment, running a complete US
+`npm run e2e` — 326 assertions against a live deployment, running a complete US
 cycle and a complete Swiss cycle. It asserts on **the journal entries produced**,
 not on the documents that produced them: that a Swiss bill debits recoverable
 input tax to 1170 while the equivalent US bill capitalizes it into cost of

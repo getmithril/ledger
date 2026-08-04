@@ -115,6 +115,21 @@ export async function trialBalance(ctx: ReadCtx, input: OpInput) {
 
 // --------------------------------------------------------- income statement
 
+/** Which account subtypes make up each line of the P&L.
+ *
+ *  Exported because a subtype that exists in a jurisdiction pack but appears
+ *  in none of these lists has no home on the income statement, and that is
+ *  worth failing a test over rather than discovering from a P&L that does not
+ *  match its own balance sheet. */
+export const PNL_SECTIONS = {
+  revenue: ["sales", "contra_revenue"],
+  cost_of_sales: ["cost_of_sales"],
+  operating_expenses: ["operating_expense", "payroll_expense", "depreciation"],
+  other_income: ["other_income"],
+  other_expenses: ["other_expense"],
+  income_tax: ["income_tax"],
+} as const;
+
 export async function incomeStatement(ctx: ReadCtx, input: OpInput) {
   requireScope(ctx, "read");
   const entity = await loadEntity(ctx, input.params.entityId);
@@ -150,9 +165,35 @@ export async function incomeStatement(ctx: ReadCtx, input: OpInput) {
     groups.set(key, group);
   }
 
-  const section = (type: "income" | "expense", subtypes: string[]) =>
+  // Sectioning is a partition, not a filter. Every income and expense account
+  // that has movement must come out in exactly one section, because
+  // `net_profit` here and `current_period_result` on the balance sheet are the
+  // same number computed two ways — and the balance sheet groups by whatever
+  // subtype it finds. A subtype this list has not heard of used to match no
+  // section and vanish from the P&L while still counting on the balance sheet,
+  // which is a set of books that disagrees with itself and still passes every
+  // balance check. Unknown subtypes therefore fall back: income to other
+  // income, expense to operating expenses. Being in the wrong section is a
+  // presentation problem the caller can see and fix; being in none is not.
+  const claimed = new Set<string>();
+  const section = (type: "income" | "expense", subtypes: string[]) => {
+    const out = [];
+    for (const [key, g] of groups) {
+      if (!key.startsWith(type + ":") || !subtypes.includes(key.slice(type.length + 1))) continue;
+      claimed.add(key);
+      out.push({
+        subtype: g.subtype,
+        total: g.total,
+        accounts: (g.accounts as { account_code: string }[]).sort((a, b) =>
+          a.account_code.localeCompare(b.account_code),
+        ),
+      });
+    }
+    return out;
+  };
+  const unclaimed = (type: "income" | "expense") =>
     [...groups.entries()]
-      .filter(([k]) => k.startsWith(type + ":") && subtypes.includes(k.split(":")[1]))
+      .filter(([k]) => k.startsWith(type + ":") && !claimed.has(k))
       .map(([, g]) => ({
         subtype: g.subtype,
         total: g.total,
@@ -161,12 +202,14 @@ export async function incomeStatement(ctx: ReadCtx, input: OpInput) {
         ),
       }));
 
-  const revenueSection = section("income", ["sales", "contra_revenue"]);
-  const cogsSection = section("expense", ["cost_of_sales"]);
-  const opexSection = section("expense", ["operating_expense", "payroll_expense", "depreciation"]);
-  const otherIncomeSection = section("income", ["other_income"]);
-  const otherExpenseSection = section("expense", ["other_expense"]);
-  const taxSection = section("expense", ["income_tax"]);
+  const revenueSection = section("income", [...PNL_SECTIONS.revenue]);
+  const cogsSection = section("expense", [...PNL_SECTIONS.cost_of_sales]);
+  const opexSection = section("expense", [...PNL_SECTIONS.operating_expenses]);
+  const otherIncomeSection = section("income", [...PNL_SECTIONS.other_income]);
+  const otherExpenseSection = section("expense", [...PNL_SECTIONS.other_expenses]);
+  const taxSection = section("expense", [...PNL_SECTIONS.income_tax]);
+  otherIncomeSection.push(...unclaimed("income"));
+  opexSection.push(...unclaimed("expense"));
 
   const sum = (s: { total: number }[]) => s.reduce((a, g) => a + g.total, 0);
   const revenue = sum(revenueSection);

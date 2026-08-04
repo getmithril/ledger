@@ -511,6 +511,59 @@ eq("nothing outstanding after both invoices paid", arAging?.totals?.total, 0);
 const gl = await expectOk("general ledger for one account", "GET", `/v1/entities/${US}/reports/general-ledger?period=2025-Q1&account=1200`);
 eq("receivables end the quarter at zero", gl?.closing_balance, 0);
 
+// The P&L and the balance sheet compute the same result two different ways —
+// one by sectioning the income and expense accounts, one by rolling them all
+// up into equity. They are only equal if sectioning is a partition, so an
+// account whose subtype the P&L has never heard of is the case that breaks it.
+section("US entity — a hand-made account still reaches the P&L");
+
+const oddball = await expectOk("add an account without saying what kind of expense it is", "POST", `/v1/entities/${US}/accounts`, {
+  code: "6810",
+  name: "Conferences & Events",
+  type: "expense",
+});
+eq("it gets a real subtype, not a placeholder", oddball?.subtype, "operating_expense");
+await expectError(
+  "a subtype belonging to another account type is refused",
+  "invalid_field",
+  "POST",
+  `/v1/entities/${US}/accounts`,
+  { code: "6811", name: "Nonsense", type: "expense", subtype: "fixed_asset" },
+);
+
+await expectOk("spend on it", "POST", `/v1/entities/${US}/journal-entries`, {
+  date: "2025-03-31",
+  memo: "Conference passes — the kind of account a client actually asks for",
+  lines: [
+    { account: "6810", debit: 40_000 },
+    { account: "role:bank", credit: 40_000 },
+  ],
+});
+
+const pnl2 = await expectOk("P&L again", "GET", `/v1/entities/${US}/reports/income-statement?period=2025-Q1`);
+const bs2 = await expectOk("balance sheet again", "GET", `/v1/entities/${US}/reports/balance-sheet?as_of=2025-03-31`);
+const periodResult = bs2?.sections
+  ?.find((s) => s.key === "equity")
+  ?.groups?.find((g) => g.subtype === "current_period_result")?.total;
+eq("net profit equals the balance sheet's result for the period", pnl2?.net_profit, periodResult);
+check(
+  "and the new account is on the face of the P&L",
+  JSON.stringify(pnl2?.sections ?? []).includes('"6810"'),
+  pnl2?.sections?.find((s) => s.key === "operating_expenses"),
+);
+eq("the balance sheet still balances", bs2?.check?.balanced, true);
+
+section("US entity — the query string is checked like a body");
+
+await expectError(
+  "a mistyped date filter is refused rather than silently ignored",
+  "invalid_field",
+  "GET",
+  `/v1/entities/${US}/reports/ap-aging?as_at=2025-03-31`,
+);
+const aged = await expectOk("the spelling it meant works", "GET", `/v1/entities/${US}/reports/ap-aging?as_of=2025-03-31`);
+eq("and it is dated as asked, not today", aged?.as_of, "2025-03-31");
+
 const usReturn = await expectOk("sales tax return for Q1", "GET", `/v1/entities/${US}/tax/returns/2025-Q1`);
 const usBox = Object.fromEntries((usReturn?.boxes ?? []).map((b) => [b.code, b.amount]));
 eq("gross sales", usBox.gross_sales, 1_700_000);

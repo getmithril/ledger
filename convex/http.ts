@@ -12,7 +12,8 @@ import { internal } from "./_generated/api";
 import type { Id } from "./_generated/dataModel";
 import { LedgerError, type LedgerErrorBody } from "./lib/errors";
 import { hashApiKey, hashPayload } from "./lib/ids";
-import { allowedMethods, matchRoute, suggestRoutes } from "./api/routes";
+import { rejectUnknownQuery } from "./lib/request";
+import { acceptedQueryParams, allowedMethods, matchRoute, suggestRoutes } from "./api/routes";
 import type { Envelope } from "./dispatch";
 
 const JSON_HEADERS = {
@@ -129,6 +130,19 @@ const handler = httpAction(async (ctx, request) => {
   url.searchParams.forEach((value, key) => {
     query[key] = value;
   });
+
+  // An upload carries its metadata in the query string rather than a body, so
+  // its accepted keys are the document fields and are checked by readUpload.
+  if (route.binary !== "upload") {
+    try {
+      rejectUnknownQuery(query, acceptedQueryParams(route), `${route.method} ${route.path}`);
+    } catch (e) {
+      if (e instanceof LedgerError) {
+        return errorResponse(e.body, STATUS_BY_CODE[e.body.code] ?? 400);
+      }
+      throw e;
+    }
+  }
 
   // ---- body
   let body: unknown = {};

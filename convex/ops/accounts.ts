@@ -13,6 +13,48 @@ import type { OpInput } from "./types";
 
 const ACCOUNT_TYPES = ["asset", "liability", "equity", "income", "expense"] as const;
 
+/** The subtypes each account type understands, and the one assumed when the
+ *  caller does not say.
+ *
+ *  Subtype is not decoration — it is what decides which line of the income
+ *  statement and which block of the balance sheet an account appears on. An
+ *  account created with a subtype nobody recognizes is an account whose
+ *  balance has nowhere to go, so the vocabulary is closed and a default is
+ *  picked from the type rather than left blank. Same reasoning as dimension
+ *  values: a guess here is a report that quietly reads wrong. */
+export const ACCOUNT_SUBTYPES = {
+  asset: ["bank", "cash", "accounts_receivable", "other_current_asset", "inventory", "fixed_asset", "tax_asset"],
+  liability: ["accounts_payable", "credit_card", "other_current_liability", "payroll_liability", "tax_liability", "long_term_liability"],
+  equity: ["share_capital", "reserves", "retained_earnings", "current_year_earnings", "draw", "opening_balance"],
+  income: ["sales", "other_income", "contra_revenue"],
+  expense: ["operating_expense", "cost_of_sales", "payroll_expense", "depreciation", "other_expense", "income_tax"],
+} as const satisfies Record<(typeof ACCOUNT_TYPES)[number], readonly string[]>;
+
+export const DEFAULT_SUBTYPE = {
+  asset: "other_current_asset",
+  liability: "other_current_liability",
+  equity: "reserves",
+  income: "other_income",
+  expense: "operating_expense",
+} as const satisfies Record<(typeof ACCOUNT_TYPES)[number], string>;
+
+type AccountType = (typeof ACCOUNT_TYPES)[number];
+
+export function resolveSubtype(type: AccountType, given: string | undefined): string {
+  if (given === undefined) return DEFAULT_SUBTYPE[type];
+  const allowed = ACCOUNT_SUBTYPES[type] as readonly string[];
+  if (!allowed.includes(given)) {
+    fail("invalid_field", `\`${given}\` is not a subtype of a ${type} account.`, {
+      field: "subtype",
+      hint:
+        `Valid ${type} subtypes: ${allowed.join(", ")}. ` +
+        `Omit it to get "${DEFAULT_SUBTYPE[type]}". The subtype decides where the account is reported.`,
+      details: { accepted: allowed, received: given },
+    });
+  }
+  return given;
+}
+
 export async function listAccounts(ctx: ReadCtx, input: OpInput) {
   requireScope(ctx, "read");
   const entity = await loadEntity(ctx, input.params.entityId);
@@ -72,14 +114,16 @@ export async function createAccount(ctx: WriteCtx, input: OpInput) {
   const role = optStr(body, "role");
   if (role) await assertRoleFree(ctx, entity._id, role);
 
+  const type = enumOf(body, "type", ACCOUNT_TYPES);
+
   const publicId = newId("account");
   await ctx.db.insert("accounts", {
     publicId,
     entityId: entity._id,
     code,
     name: str(body, "name", { max: 200 }),
-    type: enumOf(body, "type", ACCOUNT_TYPES),
-    subtype: optStr(body, "subtype") ?? "other",
+    type,
+    subtype: resolveSubtype(type, optStr(body, "subtype")),
     role,
     parentCode: optStr(body, "parent_code"),
     currency: body.currency ? normalizeCurrency(body.currency, "currency") : undefined,
@@ -124,7 +168,10 @@ export async function updateAccount(ctx: WriteCtx, input: OpInput) {
     }
     patch.type = enumOf(body, "type", ACCOUNT_TYPES);
   }
-  if (body.subtype !== undefined) patch.subtype = str(body, "subtype");
+  if (body.subtype !== undefined) {
+    const type = (patch.type as AccountType | undefined) ?? (account.type as AccountType);
+    patch.subtype = resolveSubtype(type, str(body, "subtype"));
+  }
   if (body.role !== undefined) {
     const role = optStr(body, "role");
     if (role && role !== account.role) await assertRoleFree(ctx, entity._id, role);

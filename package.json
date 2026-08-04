@@ -30,6 +30,7 @@
   },
   "devDependencies": {
     "@edge-runtime/vm": "^5.0.0",
+    "@types/node": "22.10.2",
     "convex-test": "^0.0.38",
     "typescript": "^5.9.2",
     "vitest": "^3.2.4"

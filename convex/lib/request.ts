@@ -153,6 +153,35 @@ export function rejectUnknown(body: Json, known: readonly string[], where: strin
   });
 }
 
+/** The same strictness for the query string.
+ *
+ *  A body field and a query parameter are the same promise to the caller, and
+ *  an ignored one is worse in the query string because that is where the date
+ *  filters live: `?as_at=2025-12-31` on a report that reads `as_of` returns a
+ *  clean 200 describing today instead of the year the caller asked for, and
+ *  nothing in the response says so. */
+export function rejectUnknownQuery(
+  query: Record<string, string>,
+  known: readonly string[],
+  where: string,
+): void {
+  const extra = Object.keys(query).filter((k) => !known.includes(k));
+  if (extra.length === 0) return;
+  const suggestions = extra
+    .map((k) => ({ k, near: nearest(k, known) }))
+    .filter((s) => s.near)
+    .map((s) => `\`${s.k}\` → did you mean \`${s.near}\`?`);
+  fail("invalid_field", `Unknown query parameter(s) on ${where}: ${extra.map((k) => `\`${k}\``).join(", ")}.`, {
+    field: extra[0],
+    hint:
+      (suggestions.length ? suggestions.join(" ") + " " : "") +
+      (known.length
+        ? `Accepted query parameters: ${known.join(", ")}.`
+        : "This endpoint takes no query parameters."),
+    details: { unknown: extra, accepted: known },
+  });
+}
+
 function nearest(input: string, candidates: readonly string[]): string | null {
   let best: string | null = null;
   let bestScore = Infinity;

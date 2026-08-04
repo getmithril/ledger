@@ -36,6 +36,12 @@ export type Route = {
 
 const E = "/v1/entities/:entityId";
 
+/** Every list endpoint pages the same way. */
+const PAGE = {
+  limit: "Rows per page, 1–500. Defaults to 50.",
+  cursor: "Opaque cursor from `page.next_cursor`.",
+} as const;
+
 export const ROUTES: Route[] = [
   // ------------------------------------------------------------- discovery
   {
@@ -85,7 +91,10 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: "/v1/entities", op: "listEntities", kind: "query", scope: "read",
     group: "Entities", summary: "Sets of books this key can see.",
-    params: { status: "active (default) or archived.", limit: "Page size.", cursor: "Page cursor." },
+    params: {
+      status: "active (default) or archived.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: "/v1/entities", op: "createEntity", kind: "mutation", scope: "write",
@@ -127,6 +136,7 @@ export const ROUTES: Route[] = [
       role: "Filter by neutral role, e.g. accounts_receivable.",
       search: "Match code or name.",
       include_inactive: "true to include archived accounts.",
+      ...PAGE,
     },
   },
   {
@@ -146,7 +156,11 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/tax-codes`, op: "listTaxCodes", kind: "query", scope: "read",
     group: "Chart of accounts", summary: "Tax codes and rates on this entity.",
-    params: { applies_to: "sales | purchases." },
+    params: {
+      applies_to: "sales | purchases.",
+      include_inactive: "true to include archived codes.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/tax-codes`, op: "createTaxCode", kind: "mutation", scope: "write",
@@ -162,7 +176,12 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/parties`, op: "listParties", kind: "query", scope: "read",
     group: "Customers & vendors", summary: "Customers, vendors, employees.",
-    params: { kind: "customer | vendor | employee.", search: "Match name or email." },
+    params: {
+      kind: "customer | vendor | employee.",
+      search: "Match name or email.",
+      include_inactive: "true to include archived parties.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/parties`, op: "createParty", kind: "mutation", scope: "write",
@@ -182,7 +201,15 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/invoices`, op: "listInvoices", kind: "query", scope: "read",
     group: "Sales", summary: "Sales invoices.",
-    params: { status: "Comma-separated: draft,open,partially_paid,paid,void.", party: "Filter by customer.", overdue: "true for past-due only.", unpaid: "true for anything outstanding.", from: "Issued on/after.", to: "Issued on/before." },
+    params: {
+      status: "Comma-separated: draft,open,partially_paid,paid,void.",
+      party: "Filter by customer.",
+      overdue: "true for past-due only.",
+      unpaid: "true for anything outstanding.",
+      from: "Issued on/after.",
+      to: "Issued on/before.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/invoices`, op: "createInvoice", kind: "mutation", scope: "write",
@@ -203,6 +230,9 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/invoices/:docId`, op: "getInvoice", kind: "query", scope: "read",
     group: "Sales", summary: "One invoice with the journal entry it posted.",
+    params: {
+      expand: "false to omit the journal entry.",
+    },
   },
   {
     method: "POST", path: `${E}/invoices/:docId/post`, op: "postInvoice", kind: "mutation", scope: "write",
@@ -218,7 +248,15 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/bills`, op: "listBills", kind: "query", scope: "read",
     group: "Purchases", summary: "Purchase bills.",
-    params: { status: "Comma-separated.", party: "Filter by vendor.", overdue: "true for past-due only." },
+    params: {
+      status: "Comma-separated.",
+      party: "Filter by vendor.",
+      overdue: "true for past-due only.",
+      unpaid: "true for anything outstanding.",
+      from: "Issued on/after.",
+      to: "Issued on/before.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/bills`, op: "createBill", kind: "mutation", scope: "write",
@@ -233,6 +271,9 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/bills/:docId`, op: "getBill", kind: "query", scope: "read",
     group: "Purchases", summary: "One bill with its journal entry.",
+    params: {
+      expand: "false to omit the journal entry.",
+    },
   },
   {
     method: "POST", path: `${E}/bills/:docId/post`, op: "postBill", kind: "mutation", scope: "write",
@@ -247,6 +288,13 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/credit-notes`, op: "listCreditNotes", kind: "query", scope: "read",
     group: "Sales", summary: "Credit notes, both customer and vendor side.",
+    params: {
+      direction: "customer | vendor.",
+      status: "Comma-separated.",
+      from: "Issued on/after.",
+      to: "Issued on/before.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/credit-notes`, op: "createCreditNote", kind: "mutation", scope: "write",
@@ -272,7 +320,14 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/payments`, op: "listPayments", kind: "query", scope: "read",
     group: "Money", summary: "Payments in and out.",
-    params: { direction: "received | made.", party: "Filter by party.", unapplied: "true for payments with money left to allocate." },
+    params: {
+      direction: "received | made.",
+      party: "Filter by party.",
+      unapplied: "true for payments with money left to allocate.",
+      from: "Paid on/after.",
+      to: "Paid on/before.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/payments`, op: "createPayment", kind: "mutation", scope: "write",
@@ -299,6 +354,12 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/expenses`, op: "listExpenses", kind: "query", scope: "read",
     group: "Money", summary: "Direct spend with no bill behind it.",
+    params: {
+      status: "Comma-separated.",
+      from: "Spent on/after.",
+      to: "Spent on/before.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/expenses`, op: "createExpense", kind: "mutation", scope: "write",
@@ -319,7 +380,16 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/journal-entries`, op: "listJournalEntries", kind: "query", scope: "read",
     group: "Ledger", summary: "Journal entries in a period.",
-    params: { period: '"2025-03", "2025-Q1", "2025", this_month, last_quarter, ytd…', source_type: "manual | invoice | bill | payment | …", expand: "false to omit lines." },
+    params: {
+      period: '"2025-03", "2025-Q1", "2025", this_month, last_quarter, ytd…',
+      from: "Posted on/after.",
+      to: "Posted on/before.",
+      status: "posted | void.",
+      source_type: "manual | invoice | bill | payment | …",
+      include_void: "true to include reversed entries.",
+      expand: "false to omit lines.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/journal-entries`, op: "createJournalEntry", kind: "mutation", scope: "write",
@@ -353,7 +423,14 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/bank-transactions`, op: "listBankTransactions", kind: "query", scope: "read",
     group: "Bank", summary: "Imported statement lines.",
-    params: { status: "unmatched | matched | categorized | ignored.", direction: "in | out.", bank_account: "Filter to one account." },
+    params: {
+      status: "unmatched | matched | categorized | ignored.",
+      direction: "in | out.",
+      bank_account: "Filter to one account.",
+      from: "Booked on/after.",
+      to: "Booked on/before.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/bank-transactions`, op: "importBankTransactions", kind: "mutation", scope: "write",
@@ -386,7 +463,11 @@ export const ROUTES: Route[] = [
     method: "GET", path: `${E}/dimensions`, op: "listDimensions", kind: "query", scope: "read",
     group: "Dimensions",
     summary: "Reporting axes — cost centre, project, department — with their values and how much of the P&L actually carries them.",
-    params: { period: "Window to measure coverage over. Defaults to this year." },
+    params: {
+      period: "Window to measure coverage over. Defaults to this year.",
+      from: "Start date, YYYY-MM-DD.",
+      to: "End date, YYYY-MM-DD.",
+    },
   },
   {
     method: "POST", path: `${E}/dimensions`, op: "createDimensionAxis", kind: "mutation", scope: "write",
@@ -406,6 +487,9 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/dimensions/:axisRef/values`, op: "listDimensionValues", kind: "query", scope: "read",
     group: "Dimensions", summary: "Values on one axis.",
+    params: {
+      include_inactive: "true to include archived values.",
+    },
   },
   {
     method: "POST", path: `${E}/dimensions/:axisRef/values`, op: "createDimensionValue", kind: "mutation", scope: "write",
@@ -420,10 +504,13 @@ export const ROUTES: Route[] = [
   // ---------------------------------------------------------------- reports
   {
     method: "GET", path: `${E}/reports/trial-balance`, op: "trialBalance", kind: "query", scope: "read",
-    group: "Reports", summary: "Trial balance as at a date. Proves the ledger balances.",
+    group: "Reports", summary: "Trial balance as of a date. Proves the ledger balances.",
     params: {
       as_of: "YYYY-MM-DD. Defaults to the end of `period`, or today.",
       period: 'Period expression, e.g. "2025-Q1" — its end date is used.',
+      from: "Start date, YYYY-MM-DD.",
+      to: "End date, YYYY-MM-DD.",
+      include_zero: "true to keep accounts with no movement.",
     },
   },
   {
@@ -431,17 +518,31 @@ export const ROUTES: Route[] = [
     group: "Reports", summary: "P&L for a period, grouped and subtotalled.",
     params: {
       period: 'Period expression, e.g. "2025-Q1".',
+      from: "Start date, YYYY-MM-DD.",
+      to: "End date, YYYY-MM-DD.",
       dimension: 'Slice by dimension, e.g. "cost_center:eng".',
+      include_zero: "true to keep accounts with no movement.",
     },
   },
   {
     method: "GET", path: `${E}/reports/balance-sheet`, op: "balanceSheet", kind: "query", scope: "read",
-    group: "Reports", summary: "Balance sheet as at a date, including the unclosed result for the period.",
-    params: { as_of: "YYYY-MM-DD." },
+    group: "Reports", summary: "Balance sheet as of a date, including the unclosed result for the period.",
+    params: {
+      as_of: "YYYY-MM-DD. Defaults to the end of `period`, or today.",
+      period: 'Period expression, e.g. "2025-Q1" — its end date is used.',
+      from: "Start date, YYYY-MM-DD.",
+      to: "End date, YYYY-MM-DD.",
+      include_zero: "true to keep accounts with no movement.",
+    },
   },
   {
     method: "GET", path: `${E}/reports/cash-flow`, op: "cashFlow", kind: "query", scope: "read",
     group: "Reports", summary: "Cash flow by activity, direct method.",
+    params: {
+      period: 'Period expression, e.g. "2025-Q1".',
+      from: "Start date, YYYY-MM-DD.",
+      to: "End date, YYYY-MM-DD.",
+    },
   },
   {
     method: "GET", path: `${E}/reports/general-ledger`, op: "generalLedger", kind: "query", scope: "read",
@@ -450,6 +551,9 @@ export const ROUTES: Route[] = [
       account: "Drill into one account.",
       party: "Filter to one customer or vendor.",
       dimension: 'Slice by dimension: "cost_center:eng". Use "cost_center:__unallocated" to find untagged lines.',
+      period: 'Period expression, e.g. "2025-Q1".',
+      from: "Start date, YYYY-MM-DD.",
+      to: "End date, YYYY-MM-DD.",
     },
   },
   {
@@ -459,17 +563,26 @@ export const ROUTES: Route[] = [
     params: {
       axis: "Which dimension to break down by. Required.",
       period: 'Period expression, e.g. "2025-Q1".',
+      from: "Start date, YYYY-MM-DD.",
+      to: "End date, YYYY-MM-DD.",
       dimension: "Optionally narrow to a slice first, e.g. project:atlas.",
+      include_zero: "true to keep accounts with no movement.",
     },
     hint: "Column totals always sum to the plain income statement for the same period — untagged movement is shown, never dropped.",
   },
   {
     method: "GET", path: `${E}/reports/ar-aging`, op: "arAging", kind: "query", scope: "read",
     group: "Reports", summary: "Receivables aged by customer.",
+    params: {
+      as_of: "YYYY-MM-DD. Defaults to today.",
+    },
   },
   {
     method: "GET", path: `${E}/reports/ap-aging`, op: "apAging", kind: "query", scope: "read",
     group: "Reports", summary: "Payables aged by vendor.",
+    params: {
+      as_of: "YYYY-MM-DD. Defaults to today.",
+    },
   },
 
   // -------------------------------------------------------------------- tax
@@ -481,6 +594,9 @@ export const ROUTES: Route[] = [
     method: "GET", path: `${E}/tax/returns/:periodKey`, op: "getTaxReturn", kind: "query", scope: "read",
     group: "Tax",
     summary: "The tax return for a period, laid out in the jurisdiction's own boxes.",
+    params: {
+      period: "Overrides the period in the path. Rarely needed.",
+    },
     hint: "US: sales & use tax summary. CH: MWST-Abrechnung with numbered ESTV boxes.",
   },
   {
@@ -512,6 +628,14 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/fx-rates`, op: "listFxRates", kind: "query", scope: "read",
     group: "Multi-currency", summary: "Exchange rates on file.",
+    params: {
+      base: "Filter to one base currency.",
+      quote: "Filter to one quote currency.",
+      period: 'Period expression, e.g. "2025-Q1".',
+      from: "Dated on/after.",
+      to: "Dated on/before.",
+      ...PAGE,
+    },
   },
   {
     method: "POST", path: `${E}/fx-rates`, op: "createFxRates", kind: "mutation", scope: "write",
@@ -527,7 +651,9 @@ export const ROUTES: Route[] = [
       linked_id: "Only documents attached to this transaction.",
       kind: "Your own classification, e.g. receipt, statement.",
       has_content: "true for files stored here, false for pointers to files kept elsewhere.",
+      include_deleted: "true to include soft-deleted documents.",
       search: "Match the filename.",
+      ...PAGE,
     },
   },
   {
@@ -578,6 +704,11 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/audit-log`, op: "listAuditLog", kind: "query", scope: "read",
     group: "Evidence", summary: "Every change made to these books, and by which key.",
+    params: {
+      action: "Filter to one action, e.g. account.create.",
+      resource_id: "Filter to one resource.",
+      ...PAGE,
+    },
   },
 
   // --------------------------------------------------------- agent context
@@ -619,8 +750,23 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: `${E}/entity-doc/versions`, op: "listEntityDocVersions", kind: "query", scope: "read",
     group: "Agent context", summary: "Every prior version of entity.md.",
+    params: {
+      include_content: "true to return the full text of each version.",
+    },
   },
 ];
+
+/** Accepted everywhere, so no route has to declare them. */
+const AMBIENT_PARAMS = ["dry_run"];
+
+/** The query parameters a route will accept — its own, plus the ambient ones.
+ *
+ *  This is the same list `/v1/discover` publishes, which is the point: the
+ *  route table is what makes a parameter real, so a parameter that works but
+ *  is undocumented cannot exist, and neither can the reverse. */
+export function acceptedQueryParams(route: Route): string[] {
+  return [...Object.keys(route.params ?? {}), ...AMBIENT_PARAMS];
+}
 
 export type MatchedRoute = { route: Route; params: Record<string, string> };
 
