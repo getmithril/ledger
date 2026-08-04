@@ -1,9 +1,10 @@
 # Ledger — web
 
-An optional UI for [Ledger](../README.md). It reads a Ledger deployment over the
-public HTTP API and nothing else — no shared database, no shared code, no
-private endpoints. Everything on screen comes from a call you could make with
-`curl`.
+The UI for [Ledger](../README.md), and the last step of
+[setting it up](../README.md#open-the-books-in-a-browser). It reads a Ledger
+deployment over the public HTTP API and nothing else — no shared database, no
+shared code, no private endpoints. Everything on screen comes from a call you
+could make with `curl`.
 
 Ledger is built to be driven by an agent. This is for the moments a person has
 to look: reviewing what the agent booked, reading a balance sheet, finding out

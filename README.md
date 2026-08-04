@@ -48,27 +48,10 @@ Leave `npx convex dev` running. The backend is a child of that process, so the
 API is up only while it is, and it pushes your edits on save. See
 [`.env.example`](.env.example) for what the variables mean.
 
-### Past your own machine
-
-A local deployment has no public URL. For books driven by an agent on the same
-machine that is the right default, and it is the whole of what most people
-need. When it isn't:
-
-- **Run the backend yourself.** Convex's backend is open source and the same
-  binary the local path already runs — put it behind Postgres and a host you
-  pick, still with no account. Their [self-hosting
-  guide](https://github.com/get-convex/convex-backend/blob/main/self-hosted/README.md)
-  is the reference; the operations are yours.
-- **Have us run it.** EU, `eu-west-1`. Not open to the public yet — write to us.
-
-`npx convex deploy` also works if you happen to have a Convex account, but
-nothing here needs one.
-
-```bash
-npm test                  # unit tests over the pure layers, no deployment needed
-npm run e2e               # full US + Swiss bookkeeping cycles over real HTTP
-npm run typecheck
-```
+Two steps left, both below: a key, and the screen that reads it. **Setting this
+up for somebody else — as an agent, from this README — means doing all three.**
+Books nobody can look at are half an installation, and the person you are doing
+it for has no other way to see what you booked.
 
 ## Getting an API key
 
@@ -90,9 +73,10 @@ intended first call.
 
 ## Open the books in a browser
 
-Optional, and the rest of this README does not assume it — but a local Ledger
-and the UI in `web/` are the whole of self-hosting, so here is the second half.
-In a second terminal, with `npx convex dev` still running in the first:
+The last step. A local Ledger and the UI in `web/` are the two halves of
+self-hosting: the API is what an agent drives, and this is where a person reads
+what it did. In a second terminal, with `npx convex dev` still running in the
+first:
 
 ```bash
 cd web && npm install
@@ -121,6 +105,32 @@ sees it — and the UI reads the same public API you just called with `curl`.
 `LEDGER_URL` is read when the server starts and is what decides the mode, so
 `npm run dev` restarts itself when you edit `.env.local`, and a production build
 bakes it in.
+
+That is the installation. To check it end to end, back in the Ledger checkout
+rather than `web/`:
+
+```bash
+cd ..
+npm test                  # unit tests over the pure layers, no deployment needed
+npm run e2e               # full US + Swiss bookkeeping cycles over real HTTP
+npm run typecheck
+```
+
+## Past your own machine
+
+A local deployment has no public URL. For books driven by an agent on the same
+machine that is the right default, and it is the whole of what most people
+need. When it isn't:
+
+- **Run the backend yourself.** Convex's backend is open source and the same
+  binary the local path already runs — put it behind Postgres and a host you
+  pick, still with no account. Their [self-hosting
+  guide](https://github.com/get-convex/convex-backend/blob/main/self-hosted/README.md)
+  is the reference; the operations are yours.
+- **Have us run it.** EU, `eu-west-1`. Not open to the public yet — write to us.
+
+`npx convex deploy` also works if you happen to have a Convex account, but
+nothing here needs one.
 
 ## The shape of it
 
@@ -386,15 +396,18 @@ convex/
   model/               posting engine, reference resolution, serializers
   ops/                 the operations themselves
 scripts/e2e.mjs        live end-to-end suite
-web/                   optional UI — see web/README.md
+web/                   the UI — see web/README.md
 ```
 
-## A user interface, if you want one
+## About that user interface
 
 `web/` is a Next.js app that reads a Ledger deployment over this API and nothing
-else — no shared database, no shared code, no private endpoints. It is optional:
-Ledger is complete without it, and the UI is a consumer of the same public
-surface a third-party integrator would build against.
+else — no shared database, no shared code, no private endpoints. Nothing here
+depends on it: the engine is complete without it, and the UI is a consumer of
+the same public surface a third-party integrator would build against. That is an
+architectural claim rather than advice to skip it — [set it
+up](#open-the-books-in-a-browser), because the alternative is books only an
+agent can read.
 
 Two environment variables and it is running — see [Open the books in a
 browser](#open-the-books-in-a-browser) above, which is the self-hosted setup end
