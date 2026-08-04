@@ -323,7 +323,35 @@ convex/
   model/               posting engine, reference resolution, serializers
   ops/                 the operations themselves
 scripts/e2e.mjs        live end-to-end suite
+web/                   optional UI — see web/README.md
 ```
+
+## A user interface, if you want one
+
+`web/` is a Next.js app that reads a Ledger deployment over this API and nothing
+else — no shared database, no shared code, no private endpoints. It is optional:
+Ledger is complete without it, and the UI is a consumer of the same public
+surface a third-party integrator would build against.
+
+```bash
+cd web && npm install
+LEDGER_URL=$LEDGER LEDGER_API_KEY=lk_live_… npm run dev
+```
+
+That is the whole of self-hosting it: two environment variables, no database of
+its own, no accounts. The key stays on the server. **That mode has no
+authentication** — anyone who can open the page can read the books — so it is
+for localhost or a private network.
+
+For a team it runs a second shape, with accounts and a mapping from a person to
+the entities they may open. Those need a database, and they live in the
+frontend's own Convex deployment rather than here, because Ledger deliberately
+has no user model. Each member is issued their own Ledger key at the scopes
+their role implies, so "read only" is enforced by this API rather than by a
+hidden button. See [`web/README.md`](web/README.md) for the full picture,
+including which half of the access model is enforced where.
+
+Read-only for now: every report and record, no write forms yet.
 
 ## Not built yet
 

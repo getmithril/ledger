@@ -1,0 +1,716 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---------------------------------------------------------------------------
+   The design system.
+
+   The graphite ramp + two cool accents live at :root — this deployment is only
+   the app, never a marketing page — so every portaled surface (dropdowns,
+   tooltips, sheets, which mount on <body>) inherits them for free.
+
+   Roles, not colours: --paper (page ground) / --surface (raised panels) /
+   --chrome-base (rail + inset ground) / --ink (text) / --steel (secondary) /
+   --indigo (data, labels, links) / --cyan (verified, live). --ink-rgb is the
+   single triple behind every hairline, hover and shadow overlay, which is what
+   lets dark mode flip by redefining ~20 vars rather than every rule.
+   --------------------------------------------------------------------------- */
+
+:root {
+  color-scheme: light;
+
+  /* Cool graphite overlay base — drives every rgba(var(--ink-rgb), …). */
+  --ink-rgb: 20, 30, 45;
+
+  --paper: #E8EBEE;
+  --surface: #F5F7F9;
+  /* Deeper than --paper on purpose: the inset card then reads as a light
+     document floating on a frame instead of blending into it. Light only — in
+     dark the chrome already sits LIGHTER than the card (#0E1013 vs black),
+     so deepening it there would collapse the separation rather than create it. */
+  --chrome-base: #DBE0E5;
+  --paper-deep: var(--chrome-base);
+  --ink: #171B21;
+  --steel: rgba(30, 40, 52, 0.60);
+  --ink-soft: rgba(30, 40, 52, 0.74);
+  /* Ink for the plateless product mark (`components/LedgerMark.tsx`), which
+     draws its rules and column in currentColor. It needs its own token because
+     the two appearances want opposite things: on light, full graphite, or the
+     glyph greys out into the page; on dark, the softer ink, because near-white
+     strokes on black glare and the mark stops reading as a drawn object. */
+  --mark-ink: var(--ink);
+
+  --font-display: "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-body: "Geist", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --indigo: #5654E6;
+  --cyan: #15B5AB;
+  --cyan-text: #0E8C84;
+  --accent: #5654E6;
+  --sage: #15B5AB;
+  --sage-soft: rgba(21, 181, 171, 0.13);
+  --amber: #C8A24A;
+  --red: #E0564B;
+
+  --rule: rgba(var(--ink-rgb), 0.08);
+  --line: rgba(var(--ink-rgb), 0.08);
+  --muted: rgba(var(--ink-rgb), 0.55);
+
+  /* The chevron every `<select>` draws instead of the system arrow. A literal
+     colour rather than `currentColor`: it rides in a data URI, which is a
+     separate document and cannot see this one's variables — so the theme flips
+     it by redefining the whole glyph, one line down in the dark block. */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23697585' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+
+  --sh-sm: 0 1px 2px rgba(var(--ink-rgb), 0.04), 0 1px 1px rgba(var(--ink-rgb), 0.03);
+  --sh-md: 0 2px 4px rgba(var(--ink-rgb), 0.04), 0 6px 16px rgba(var(--ink-rgb), 0.06);
+  --sh-lg: 0 4px 8px rgba(var(--ink-rgb), 0.04), 0 16px 40px rgba(var(--ink-rgb), 0.08);
+
+  /* Liquid glass — one clean hairline edge, no refraction warp. */
+  --glass: rgba(255, 255, 255, 0.50);
+  --glass-2: rgba(255, 255, 255, 0.66);
+  --glass-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.60);
+  --glass-float: 0 24px 54px -22px rgba(28, 38, 56, 0.16), 0 6px 16px -8px rgba(28, 38, 56, 0.10);
+
+  /* shadcn primitives, mapped onto the roles above. */
+  --background: #E8EBEE;
+  --foreground: #171B21;
+  --popover: #F5F7F9;
+  --popover-foreground: #171B21;
+  --border: rgba(var(--ink-rgb), 0.08);
+  --muted-foreground: rgba(var(--ink-rgb), 0.55);
+
+  --sidebar: var(--paper-deep);
+  --sidebar-foreground: #171B21;
+  --sidebar-accent: rgba(var(--ink-rgb), 0.08);
+  --sidebar-accent-foreground: #171B21;
+  --sidebar-border: rgba(var(--ink-rgb), 0.08);
+  /* No focus ring in the sidebar: closing a flyout returns focus to its
+     trigger, the browser counts that as :focus-visible, and the ring then sits
+     on the row long after the menu is gone — it reads as selection, not focus.
+     Restore by giving this a colour; sidebar.tsx's rules are untouched. */
+  --sidebar-ring: transparent;
+}
+
+/* ── Dark appearance ─────────────────────────────────────────────────────
+   Same role tokens, graphite dark values. Toggled by data-theme="dark" on
+   <html> (ThemeToggle + the no-flash init script in app/layout.tsx). */
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Light overlay base so every rgba(var(--ink-rgb), …) hairline reads on a
+     dark ground. */
+  --ink-rgb: 226, 232, 238;
+
+  /* True black: the ground is flat (see .ledger-ground below), so every overlay
+     painted in --paper matches it exactly instead of leaving a lighter band. */
+  --paper: #000000;
+  --surface: #14171C;
+  --chrome-base: #0E1013;
+  --paper-deep: var(--chrome-base);
+  --ink: #F1F3F5;
+  --steel: rgba(223, 228, 233, 0.62);
+  --ink-soft: rgba(223, 228, 233, 0.78);
+  --mark-ink: var(--ink-soft);
+
+  --indigo: #7E7CFF;
+  --cyan: #3FE0D6;
+  --cyan-text: #3FE0D6;
+  --accent: #7E7CFF;
+  --sage: #3FE0D6;
+  --sage-soft: rgba(63, 224, 214, 0.14);
+  --amber: #D7B765;
+  --red: #E0564B;
+
+  /* The same glyph, restated light — see the note beside the light one. */
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238A94A3' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+
+  --glass: rgba(150, 162, 178, 0.07);
+  --glass-2: rgba(150, 162, 178, 0.12);
+  --glass-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.10);
+  --glass-float: 0 24px 60px -20px rgba(0, 0, 0, 0.8), 0 8px 20px -10px rgba(0, 0, 0, 0.6);
+
+  --background: #000000;
+  --foreground: #F1F3F5;
+  --popover: #14171C;
+  --popover-foreground: #F1F3F5;
+  --sidebar: var(--paper-deep);
+  --sidebar-foreground: #F1F3F5;
+  /* The accent WASH is rgba(var(--ink-rgb), …) and flips for free; its
+     FOREGROUND is a literal and does not. Left unset, a hovered or current
+     sidebar row painted near-black #171B21 text onto a light wash over a black
+     rail — the label all but disappeared exactly where it was meant to be
+     emphasised. Anything reading `--sidebar-accent-foreground` (menu rows, sub
+     rows, badges, group actions) inherits the fix. */
+  --sidebar-accent-foreground: #F1F3F5;
+}
+
+html {
+  scroll-padding-top: 96px;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 15px;
+  line-height: 1.55;
+  letter-spacing: -0.011em;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2.title {
+  font-family: var(--font-display);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+/* ── Cartographic ground ─────────────────────────────────────────────────
+   A soft wash + topographic contours + a 72px coordinate grid. The frosted
+   glass panels sit over it; it is what makes a `--paper`-filled overlay look
+   wrong (it would cover the pattern and leave a flat band). */
+.ledger-ground {
+  background-color: var(--paper);
+  background-image:
+    radial-gradient(120% 80% at 50% -8%, rgba(255, 255, 255, 0.55) 0%, transparent 58%),
+    repeating-radial-gradient(120% 90% at 22% 14%, transparent 0 23px, rgba(40, 55, 75, 0.04) 23px 24px),
+    linear-gradient(rgba(40, 55, 75, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(40, 55, 75, 0.035) 1px, transparent 1px);
+  background-size: auto, auto, 72px 72px, 72px 72px;
+}
+/* Dark is FLAT BLACK, by choice — no wash, no contours, no grid. The pattern
+   that reads as paper texture on a light ground reads as haze on a dark one,
+   and a vignette wash pins the "light source" to the top of the viewport, which
+   the glass panels then have to fight. `background-image: none` is explicit so
+   the light rule above can never leak through the cascade. */
+html[data-theme="dark"] .ledger-ground {
+  background-color: var(--paper);
+  background-image: none;
+}
+
+/* ── Liquid glass surfaces ───────────────────────────────────────────────
+   Glass wraps panels; dense data cells inside stay flat — never glass behind
+   each cell. */
+.glass,
+.card {
+  background: var(--glass-2);
+  -webkit-backdrop-filter: blur(9px) saturate(115%) brightness(1.04);
+  backdrop-filter: blur(9px) saturate(115%) brightness(1.04);
+  box-shadow: var(--glass-edge), var(--glass-float);
+  border: none;
+  border-radius: 18px;
+}
+html[data-theme="dark"] .glass,
+html[data-theme="dark"] .card {
+  -webkit-backdrop-filter: blur(9px) saturate(120%);
+  backdrop-filter: blur(9px) saturate(120%);
+}
+.card--hover {
+  transition: transform .25s cubic-bezier(.2,.7,.2,1), box-shadow .25s cubic-bezier(.2,.7,.2,1);
+}
+.card--hover:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--glass-edge),
+    0 28px 60px -22px rgba(28, 38, 56, 0.22),
+    0 8px 18px -8px rgba(28, 38, 56, 0.12);
+}
+
+/* Soft flat surface — data tables, side panels, modals. */
+.surface {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+
+.row-hover {
+  border-radius: 8px;
+  transition: background .12s;
+}
+.row-hover:hover {
+  background: rgba(var(--ink-rgb), 0.04);
+}
+
+/* ── Micro-typography ────────────────────────────────────────────────────
+   Geist Mono carries the "security document" voice: every ID, figure, hash and
+   tracked-out uppercase micro-label. Geist sans carries everything else. */
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--steel);
+  font-weight: 500;
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 500;
+}
+.font-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+/* Figures stay proportional (Geist sans) but column-aligned — mono is reserved
+   for short IDs, badges and code, where it aids scanning instead of fighting
+   table readability. */
+.tnum {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+.subtle {
+  font-size: 13px;
+  color: var(--muted);
+  letter-spacing: 0;
+  text-transform: none;
+  font-weight: 400;
+}
+code, pre, kbd, samp {
+  font-family: var(--font-mono);
+}
+
+/* Quiet pill. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  height: 20px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 500;
+  white-space: nowrap;
+  background: rgba(var(--ink-rgb), 0.05);
+  color: var(--ink);
+  border: 1px solid transparent;
+}
+.chip--accent { background: rgba(86, 84, 230, 0.12); color: var(--indigo); }
+.chip--success { background: rgba(21, 181, 171, 0.14); color: var(--cyan-text); }
+.chip--warn { background: rgba(200, 162, 74, 0.16); color: #8a6d1f; }
+.chip--danger { background: rgba(224, 86, 75, 0.14); color: #c0392b; }
+
+/* Composer-style focusable surface. */
+.field {
+  display: flex;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  padding: 6px 10px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.field:focus-within {
+  border-color: rgba(var(--ink-rgb), 0.18);
+  box-shadow: 0 0 0 3px rgba(var(--ink-rgb), 0.04);
+}
+.field input,
+.field textarea {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  color: var(--ink);
+  padding: 4px 2px;
+  resize: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Selects, everywhere, without touching a single component.
+
+   A `<select>` is the one control the browser draws for us, and the drawing is
+   the platform's rather than ours: a grey bevel and a system arrow in the middle
+   of a page made of soft panels and hairlines. Every other input in this product
+   is a `.field`, so a select beside one reads as a control from a different app.
+
+   TWO LAYERS, AND THE FIRST IS THE ONE THAT MATTERS.
+
+   The CLOSED control is styled here in ordinary CSS — `appearance: none`, our
+   own surface and hairline, and the chevron as an inline SVG background, so it
+   matches `.field` in every browser and in both themes. `--chevron` is the only
+   thing dark mode has to flip.
+
+   The OPEN menu is `appearance: base-select`, which is the browser handing over
+   the popup as a real, styleable element (`::picker(select)`). Where it is not
+   supported the whole block is ignored and the native menu opens over a control
+   that already looks right — which is why this is a progressive layer rather
+   than a rewrite of every dropdown into a div soup that reimplements keyboard
+   handling, typeahead and mobile behaviour badly.
+
+   Everything below is a bare-element selector on purpose: this file is how the
+   app restyles a control it has 40 instances of, and a class would mean editing
+   all 40 and remembering the 41st.
+   --------------------------------------------------------------------------- */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  font: inherit;
+  color: var(--ink);
+  background-color: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  padding: 6px 30px 6px 10px;
+  cursor: pointer;
+  transition: border-color .15s, box-shadow .15s;
+  /* Room for the chevron is in the padding above; the glyph itself is a data
+     URI so it costs no request and cannot fail to load. */
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px;
+}
+select:hover:not(:disabled) { border-color: rgba(var(--ink-rgb), 0.16); }
+select:focus-visible {
+  outline: none;
+  border-color: rgba(var(--ink-rgb), 0.28);
+  box-shadow: 0 0 0 3px rgba(var(--ink-rgb), 0.06);
+}
+select:disabled { opacity: .55; cursor: not-allowed; }
+
+/* A select INSIDE a `.field` is already sitting on that box's surface and
+   border — it must not draw a second one. This is why the rule above is safe to
+   apply to everything: the two composed shapes are the only two we use. */
+.field select {
+  background-color: transparent;
+  border-color: transparent;
+  border-radius: 8px;
+  padding-left: 0;
+  flex: 1;
+  min-width: 0;
+}
+.field select:hover:not(:disabled) { border-color: transparent; }
+.field select:focus-visible { box-shadow: none; border-color: transparent; }
+
+/* The open menu. Ignored wholesale by a browser without customisable select
+   support, which keeps the native popup — the degradation is "the list looks
+   like the OS", not "the list is broken". */
+@supports (appearance: base-select) {
+  select, ::picker(select) { appearance: base-select; }
+
+  ::picker(select) {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 12px;
+    box-shadow: var(--sh-lg);
+    padding: 4px;
+    /* The popup mounts on the top layer, outside the DOM tree the theme vars
+       cascade through in some engines — restated so a dark-mode menu cannot
+       come back white. */
+    color: var(--ink);
+  }
+  select::picker-icon { display: none; }
+
+  option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    font: inherit;
+    color: var(--ink);
+    background: transparent;
+  }
+  option:hover:not(:disabled) { background: rgba(var(--ink-rgb), 0.06); }
+  option:checked { background: rgba(var(--ink-rgb), 0.08); font-weight: 500; }
+  option:disabled { opacity: .4; }
+  /* The platform's own tick, which lands in a ::before we do not want doubled
+     against a checked row we are already tinting. */
+  option::checkmark { display: none; }
+}
+
+/* Iconic round button (send arrow, etc.). */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  width: 32px;
+  border-radius: 10px;
+  border: none;
+  cursor: pointer;
+  background: rgba(var(--ink-rgb), 0.06);
+  color: var(--muted);
+  transition: background .15s, color .15s, transform .15s;
+}
+.icon-btn:hover:not(:disabled) { background: rgba(var(--ink-rgb), 0.1); color: var(--ink); }
+.icon-btn:disabled { cursor: not-allowed; opacity: 0.5; }
+.icon-btn--primary { background: var(--ink); color: var(--paper); }
+.icon-btn--primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(var(--ink-rgb), 0.18);
+}
+
+.btn-primary {
+  background: var(--ink);
+  color: var(--paper);
+  transition: transform .15s, opacity .15s;
+}
+.btn-primary:hover:not(:disabled) { transform: translateY(-1px); }
+.btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn-ghost {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid rgba(var(--ink-rgb), 0.1);
+  box-shadow: var(--sh-sm);
+}
+
+.nav-link {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: rgba(var(--ink-rgb), 0.68);
+  background: transparent;
+  text-decoration: none;
+  font-weight: 400;
+  transition: background .12s, color .12s;
+}
+.nav-link:hover { background: rgba(var(--ink-rgb), 0.04); color: var(--ink); }
+.nav-link--active {
+  background: rgba(var(--ink-rgb), 0.06);
+  color: var(--ink);
+  font-weight: 500;
+}
+.link { color: inherit; text-decoration: none; transition: opacity .15s; }
+.link:hover { opacity: 0.6; }
+
+/* ── Sidebar (shadcn) tweaks ─────────────────────────────────────────────
+   Taller rows than shadcn's p-2 default so each item has presence, and
+   Phosphor duotone icons sized + dimmed when inactive. */
+[data-sidebar="menu-button"]:not([data-collapsed]) {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  min-height: 36px;
+}
+[data-sidebar="menu-button"] svg {
+  width: 18px;
+  height: 18px;
+  opacity: 0.88;
+}
+/* `[data-active]`, not `[data-active="true"]`. base-ui's `useRender` state map
+   emits a boolean as a VALUELESS attribute (`getStateAttributesProps`: `value
+   === true` → `''`), so the `="true"` form matches nothing — same reason
+   sidebar.tsx's own variants are spelled `data-[active]:`. */
+[data-sidebar="menu-button"][data-active] svg { opacity: 1; }
+
+/* The row hover treatment: a light wash plus a
+   weight ramp, so pointing at a row thickens its label slightly rather than only
+   tinting the strip behind it.
+
+   The ramp goes through `font-variation-settings`, NOT `font-weight`.
+   `font-weight` is a discrete property — the browser has no way to tween it, so
+   it snaps at the midpoint of the transition however long you make it, which is
+   the abrupt jump `hover:font-semibold` gives you. Geist is a variable font, so
+   `wght` is a real number that interpolates — but only if it was requested as a
+   RANGE (app/layout.tsx). Ask Google for the static instances and this block
+   silently goes back to snapping.
+
+   Every row declares a RESTING axis value: a transition out of the `normal`
+   keyword has no number to start from.
+
+   The transition is spelled out property by property rather than as
+   `transition-colors` because shadcn's button already sets
+   `transition-[width,height,padding]` — the three the icon-rail collapse
+   animates. This rule ties that utility on specificity and is declared after
+   `@tailwind utilities`, so it REPLACES it; naming all six keeps both. */
+[data-sidebar="menu-button"] {
+  font-variation-settings: 'wght' 400;
+  transition-property: background-color, color, font-variation-settings, width, height, padding;
+  transition-duration: 150ms;
+  transition-timing-function: ease-out;
+}
+
+/* Hover and selection must not look alike. shadcn paints both with
+   `--sidebar-accent`, so a merely-hovered row read as the current one — and the
+   pair sat within a couple of percent of the rail in dark, where the current row
+   has no other marker. Three steps, so hovering the current row still responds.
+   `data-popup-open` / `data-state` cover the rows that are menu triggers: they
+   stay lit while their menu is open. */
+[data-sidebar="menu-button"]:hover,
+[data-sidebar="menu-button"][data-popup-open],
+[data-sidebar="menu-button"][data-state="open"] {
+  background: rgba(var(--ink-rgb), 0.05);
+  color: var(--ink);
+  font-variation-settings: 'wght' 600;
+}
+[data-sidebar="menu-button"][data-active] {
+  background: rgba(var(--ink-rgb), 0.10);
+  color: var(--ink);
+  font-variation-settings: 'wght' 500;
+}
+[data-sidebar="menu-button"][data-active]:hover {
+  background: rgba(var(--ink-rgb), 0.14);
+  font-variation-settings: 'wght' 600;
+}
+
+/* ── Tab transition ──────────────────────────────────────────────────────
+   Switching sidebar tabs blurs and slides the old surface out, then the new
+   one in. `shell/PageTransition.tsx` owns the sequencing, and its OUT_MS must
+   cover `page-out` below.
+
+   `page-out` fills FORWARDS, and that is load-bearing rather than tidy: it
+   holds the page invisible for the whole gap between the click and the new
+   route landing. Next swaps the rendered children before it reports the new
+   pathname, so without the fill the incoming tree paints at full opacity for
+   those frames and then fades in again — one page appearing twice.
+
+   Neither animation leaves a `filter` behind at rest. A lingering one would
+   make this container a containing block for every fixed descendant.
+
+   The axis is VERTICAL, and one direction throughout: the old page drifts up
+   and out, the new one rises into the same space. Both halves moving the same
+   way is what makes it read as one motion rather than two. */
+@keyframes page-out {
+  from { opacity: 1; filter: blur(0px); transform: none; }
+  to   { opacity: 0; filter: blur(2px); transform: translate3d(0, -6px, 0); }
+}
+@keyframes page-in {
+  from { opacity: 0; filter: blur(3px); transform: translate3d(0, 10px, 0); }
+  to   { opacity: 1; filter: blur(0px); transform: none; }
+}
+.page-leave { animation: page-out 120ms cubic-bezier(0.4, 0, 1, 1) forwards; }
+.page-enter { animation: page-in 260ms cubic-bezier(0.22, 0.61, 0.36, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .page-leave, .page-enter { animation: none; }
+}
+
+/* ── A list arriving ──────────────────────────────────────────────────────
+   Rows fade up as the page settles, each one a beat behind the one above it.
+
+   The stagger is an inline `--row-i` and not `:nth-child`, because a list whose
+   length is data cannot have a rule per index, and a fifty-row page must not
+   spend two seconds finishing — hence the cap on the delay rather than a
+   multiplier that grows without bound. `both` holds the first frame through the
+   wait, so nothing is visible at full opacity while it waits its turn (the same
+   reason `strip-tile-in` uses it).
+
+   8px and 260ms: far enough to read as motion, short enough that a person who
+   already knows what is on the page is not waiting for it. */
+@keyframes list-row-in {
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  to   { opacity: 1; transform: none; }
+}
+.list-row-enter {
+  animation: list-row-in 260ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  animation-delay: min(calc(var(--row-i, 0) * 32ms), 320ms);
+}
+@media (prefers-reduced-motion: reduce) {
+  .list-row-enter { animation: none; }
+}
+
+/* ── A row you click anywhere ─────────────────────────────────────────────
+   The row's one act covers the whole row, so there is no button to aim at. The
+   link itself stays wrapped around the TITLE — that is the accessible name, and
+   the ::after is what grows it to the row's edges. Anything that must stay
+   clickable (the maintenance tools) is positioned, which puts it above this.
+
+   Focus lands on the row rather than on the words, because the row is what the
+   press activates and a ring around four characters of a short name reads as a
+   different, smaller target. */
+.row-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+}
+.row-link:focus-visible { outline: none; }
+.row-link:focus-visible::after {
+  outline: 2px solid var(--indigo);
+  outline-offset: 2px;
+}
+
+/* Maintenance, revealed on hover: it is not what the row is for. A device with
+   no pointer has no hover and would never see these, so it gets them always. */
+.row-tool {
+  opacity: 0;
+  transition: opacity .15s;
+}
+.group:hover .row-tool,
+.row-tool:focus-within {
+  opacity: 1;
+}
+@media (hover: none) {
+  .row-tool { opacity: 1; }
+}
+
+/* ── A table of figures ───────────────────────────────────────────────────
+   The one thing this product has that ordinary app chrome does not: dense
+   columns of money. A ledger is read by SCANNING A COLUMN, so the rules here
+   are all in service of that — the decimal points line up (tabular figures),
+   the number sits against the right edge of its cell, and the header is the
+   same tracked-out micro-label the rest of the app uses for "what this is".
+
+   Flat, on purpose. `.surface` wraps the table; the cells inside stay
+   unpainted, because glass behind every cell is what turns a statement into a
+   spreadsheet with a theme. */
+.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.tbl th {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--steel);
+  font-weight: 500;
+  text-align: left;
+  padding: 0 12px 8px;
+  white-space: nowrap;
+}
+.tbl td {
+  padding: 9px 12px;
+  border-top: 1px solid var(--rule);
+  vertical-align: top;
+}
+/* The figure column. `tabular-nums` is the whole reason a column of money is
+   readable — proportional digits put the decimal point in a different place on
+   every row. */
+.tbl th.num, .tbl td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* A totals row: heavier rule above, and the figures in full ink. */
+.tbl tr.total td {
+  border-top: 1px solid rgba(var(--ink-rgb), 0.22);
+  font-weight: 600;
+  color: var(--ink);
+}
+.tbl tbody tr:hover td {
+  background: rgba(var(--ink-rgb), 0.025);
+}
+/* A row that is a heading WITHIN the table — a balance-sheet section, a P&L
+   group. It carries no figure of its own until the subtotal at its end. */
+.tbl tr.section td {
+  padding-top: 18px;
+  font-weight: 600;
+  color: var(--ink);
+  border-top: none;
+}
+
+/* A wide table on a narrow screen scrolls INSIDE its panel rather than pushing
+   the page sideways — a horizontal scrollbar on <body> moves the sidebar. */
+.tbl-scroll {
+  overflow-x: auto;
+  /* The rounded corners of the `.surface` this sits in would otherwise clip
+     the first and last column's hover wash into a square. */
+  border-radius: inherit;
+}
+
+/* Money that is NEGATIVE in a context where negative means bad news — an
+   overdue balance, a loss. Never applied automatically: on a balance sheet a
+   negative liability is ordinary, and painting it red would be a lie. */
+.neg { color: var(--red); }
