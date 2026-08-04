@@ -414,6 +414,7 @@ convex/
 scripts/setup.mjs      the three setup steps as one command
 scripts/e2e.mjs        live end-to-end suite
 web/                   the UI — see web/README.md
+AGENTS.md              the short version, for whatever is driving this
 ```
 
 ## About that user interface
