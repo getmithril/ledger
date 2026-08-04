@@ -78,8 +78,49 @@ curl -X POST $LEDGER/v1/bootstrap -H 'Content-Type: application/json' \
 ```
 
 Returns an organization and its first key. Send it as
-`Authorization: Bearer lk_live_…` on everything else. `GET /v1/discover` needs
-no key and describes the entire API — that is the intended first call.
+`Authorization: Bearer lk_live_…` on everything else, and keep it — it is shown
+once:
+
+```bash
+export KEY=lk_live_…
+```
+
+`GET /v1/discover` needs no key and describes the entire API — that is the
+intended first call.
+
+## Open the books in a browser
+
+Optional, and the rest of this README does not assume it — but a local Ledger
+and the UI in `web/` are the whole of self-hosting, so here is the second half.
+In a second terminal, with `npx convex dev` still running in the first:
+
+```bash
+cd web && npm install
+cat > .env.local <<EOF
+LEDGER_URL=$(grep CONVEX_SITE_URL ../.env.local | cut -d= -f2)
+LEDGER_API_KEY=lk_live_…
+EOF
+npm run dev                     # http://localhost:3000
+```
+
+Put the real key where `lk_live_…` is: a fresh shell has neither `$LEDGER` nor
+`$KEY` in it, while the URL can be read straight back out of the Ledger's own
+`.env.local`.
+
+That is it: no database of its own, no accounts, no sign-in. The key stays on
+the server — `app/api/ledger/route.ts` proxies every call and the browser never
+sees it — and the UI reads the same public API you just called with `curl`.
+
+> **This mode has no authentication, and cannot have any.** Its premise is that
+> there are no accounts, so anyone who can open the page can read these books.
+> That is fine when both it and the Ledger are on loopback, which is what the
+> setup above gives you. On a public hostname the app says so in a banner; it
+> does not stop you. For a team, use the accounts shape —
+> [`web/README.md`](web/README.md).
+
+`LEDGER_URL` is read when the server starts and is what decides the mode, so
+`npm run dev` restarts itself when you edit `.env.local`, and a production build
+bakes it in.
 
 ## The shape of it
 
@@ -355,15 +396,9 @@ else — no shared database, no shared code, no private endpoints. It is optiona
 Ledger is complete without it, and the UI is a consumer of the same public
 surface a third-party integrator would build against.
 
-```bash
-cd web && npm install
-LEDGER_URL=$LEDGER LEDGER_API_KEY=lk_live_… npm run dev
-```
-
-That is the whole of self-hosting it: two environment variables, no database of
-its own, no accounts. The key stays on the server. **That mode has no
-authentication** — anyone who can open the page can read the books — so it is
-for localhost or a private network.
+Two environment variables and it is running — see [Open the books in a
+browser](#open-the-books-in-a-browser) above, which is the self-hosted setup end
+to end.
 
 For a team it runs a second shape, with accounts and a mapping from a person to
 the entities they may open. Those need a database, and they live in the

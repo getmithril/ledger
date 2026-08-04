@@ -35,7 +35,9 @@ LEDGER_URL=http://127.0.0.1:3211 LEDGER_API_KEY=lk_live_… npm run dev
 
 `LEDGER_URL` is the Ledger deployment's `CONVEX_SITE_URL` — a loopback address
 when it runs locally, which is the documented way to run it, so read the port
-out of the Ledger's own `.env.local` rather than copying the one above.
+out of the Ledger's own `.env.local` rather than copying the one above. The
+[root README](../README.md#open-the-books-in-a-browser) walks the two together,
+from an empty checkout to books on screen.
 
 That is the whole of it. No Convex project, no account, no connect screen — the
 app opens on your books. Put the two variables in `.env.local` to stop typing
