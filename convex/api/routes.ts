@@ -58,7 +58,7 @@ export const ROUTES: Route[] = [
   {
     method: "GET", path: "/v1/health", op: "health", kind: "query", public: true, scope: "none",
     group: "Discovery",
-    summary: "Liveness and deployment region.",
+    summary: "Liveness, and where this deployment keeps its data.",
   },
   {
     method: "POST", path: "/v1/bootstrap", op: "bootstrapOrganization", kind: "mutation", public: true, scope: "none",

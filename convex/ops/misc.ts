@@ -160,6 +160,13 @@ export async function bootstrapOrganization(ctx: WriteCtx, input: OpInput) {
       "Send it as `Authorization: Bearer <key>` on every request.",
       "POST /v1/entities to open a set of books.",
       "GET /v1/discover for the full endpoint map.",
+      // Repeated from /v1/discover on purpose. This response is read by
+      // something that has just provisioned itself and is about to start
+      // booking, which is the last moment the UI is cheap to start — and the
+      // moment an agent setting Ledger up for a person tends to consider
+      // itself done.
+      "Start the UI so a person can see these books: `npm run setup` in a Ledger checkout, or set " +
+        "LEDGER_URL and LEDGER_API_KEY in web/.env.local. See `human_interface` in GET /v1/discover.",
     ],
   };
 }

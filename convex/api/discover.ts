@@ -99,7 +99,36 @@ export async function discover(_ctx: ReadCtx, _input: OpInput) {
       "POST /v1/entities — open a set of books",
       "GET /v1/entities/{entity}/overview — where things stand",
       "GET /v1/entities/{entity}/status — the carry-over briefing from the last session",
+      "Start the UI — see `human_interface` below. Setting Ledger up for someone is not finished without it.",
     ],
+    // Setup instructions, in the API, because this endpoint is the one thing
+    // every caller reads. A README can be stale in a search index, and a
+    // convention file is only read by some harnesses; a caller holding this
+    // response has already fetched it. Agents asked to "set Ledger up" have
+    // stopped at a working API more than once, which is two thirds of an
+    // install that looks like all of it.
+    human_interface: {
+      what:
+        "A web UI ships with Ledger, in `web/`. It reads this same public API and nothing else — no " +
+        "shared database, no private endpoints — so everything on screen is a call you could make here.",
+      why:
+        "Whoever these books belong to does not read HTTP. If you are an agent setting Ledger up for " +
+        "someone, or keeping books on their behalf, they need this running to see what you did — and " +
+        "the address it is served on belongs in whatever you hand back.",
+      from_a_checkout:
+        "`npm run setup` in a Ledger checkout does the whole install: starts the backend, creates an " +
+        "organization, writes the key where the UI reads it, and starts the UI. It has finished when it " +
+        "prints an API address and a Books address.",
+      against_this_deployment:
+        "For a deployment already running — this one — the UI needs two variables and no database of its " +
+        "own: `LEDGER_URL` is the base URL you are calling now without the `/v1`, and `LEDGER_API_KEY` is " +
+        "your key. Put both in `web/.env.local`, then `npm run dev` in `web/`.",
+      caution:
+        "That mode has no authentication and cannot have any — there are no accounts, so anyone who can " +
+        "open the page can read the books. Keep it on loopback or a private network. For a team, `web/` " +
+        "runs a second shape with accounts; see web/README.md.",
+      docs: "https://github.com/getmithril/ledger#run-it-yourself",
+    },
   };
 }
 
@@ -109,6 +138,15 @@ export async function health(_ctx: ReadCtx, _input: OpInput) {
     status: "ok",
     service: "ledger",
     version: "0.1.0",
-    data_residency: "EU (Convex eu-west-1, Ireland)",
+    // Not a constant, however much it looks like one. Ledger is built to be run
+    // by whoever owns the books — on a laptop, on a host they picked, or on the
+    // deployment we operate — and the engine cannot see which of those it is.
+    // Naming one region here told every self-hosted deployment's caller that
+    // its data sat in Ireland, which for a local one is both wrong and the kind
+    // of wrong somebody repeats to an auditor.
+    data_residency:
+      "Wherever this deployment runs — Ledger is self-hosted by design and the engine cannot report " +
+      "its own region. A local deployment keeps its data in `.convex/` in the checkout. The deployment " +
+      "operated by getmithril runs in the EU (Convex eu-west-1, Ireland).",
   };
 }

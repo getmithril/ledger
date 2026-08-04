@@ -66,7 +66,11 @@ curl $LEDGER/v1/discover
 ```
 
 `/v1/discover` needs no key and describes the entire API — that is the intended
-first call, for you and for an agent.
+first call, for you and for an agent. It also carries this setup, under
+`human_interface`, and `POST /v1/bootstrap` repeats it in `next_steps`. A README
+goes stale in a search index and a conventions file is only read by some
+harnesses; the API is the one thing every caller has definitely fetched, so the
+install instructions live there too.
 
 Leave `npx convex dev` running. The backend is a child of that process, so the
 API is up only while it is, and it pushes your edits on save. See
