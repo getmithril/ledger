@@ -16,17 +16,19 @@ import { fail } from "../lib/errors";
 import { assertDate, daysBetween } from "../lib/dates";
 import { newId } from "../lib/ids";
 import {
-  FX_SCALE, absM, assertInteger, convertMinor, docToBase, formatMinor, normalizeCurrency, taxInGross, txnToBase,
+  FX_SCALE, absM, assertInteger, convertMinor, docToBase, formatMinor, normalizeCurrency, taxInGross, taxOnNet, txnToBase,
 } from "../lib/money";
-import { arr, asObject, bool, num, optNum, optStr, rejectUnknown, str } from "../lib/request";
+import { arr, asObject, bool, num, optNum, optRecord, optStr, rejectUnknown, str } from "../lib/request";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
 import { findRate, requireRate, settleAcrossCurrencies, settlementIsImplausible } from "../model/fx";
 import { pageOf, readLimit } from "../model/paginate";
 import { postEntry, reverseEntry, type PostingLine } from "../model/posting";
+import { validateDimensions } from "../model/dimensions";
 import { requireRole, resolveAccount, resolveParty, resolveTaxCode } from "../model/resolve";
 import { bankAccountOut, bankTransactionOut, journalEntryOut } from "../model/serialize";
 import { asDoc, asTxn, docDue, raw } from "../model/units";
+import { buildPostings, type ParsedLine } from "./lines";
 import { loadDoc, refreshDocumentBalance } from "./trade";
 import type { OpInput } from "./types";
 
@@ -332,13 +334,117 @@ function assertCashLegMatchesBank(
   }
 }
 
+/**
+ * Clear a bank line against an entry that is already in the books.
+ *
+ * `match` posts a payment and `categorize` posts a categorization, and both
+ * assume the movement is not booked yet. Plenty of movements are: payroll run
+ * as a manual journal, an expense recorded with `paid_from`, an opening
+ * balance, anything a previous accountant left behind. Those already credited
+ * the bank account, so posting again would double-count — and there was no
+ * third option, so the line stayed `unmatched` for ever and
+ * `POST /periods/{key}/close` refused the month on account of it. The only way
+ * through was to void the correct entry and re-derive it from the feed.
+ *
+ * So this one posts nothing. It states that the line and the entry are the
+ * same event, and the proof is that the entry moves this bank account by
+ * exactly what the statement says — which is checked, not taken on trust.
+ */
+async function linkBankTransactionToEntry(
+  ctx: WriteCtx,
+  entity: Doc<"entities">,
+  tx: Doc<"bankTransactions">,
+  ref: string,
+  body: Record<string, unknown>,
+) {
+  if (body.amount !== undefined) {
+    fail("invalid_field", "`amount` does not apply when matching to a journal entry.", {
+      field: "amount",
+      hint: "The entry is already posted; this only records that it is what the line shows. A part settlement is a second entry, not a smaller link.",
+    });
+  }
+
+  const entry = await ctx.db
+    .query("journalEntries")
+    .withIndex("by_public_id", (q) => q.eq("publicId", ref))
+    .unique();
+  if (!entry || entry.entityId !== entity._id) {
+    fail("not_found", `No journal entry matching "${ref}" on this entity.`, {
+      field: "journal_entry",
+      hint: `Its id, e.g. je_… . Find it with GET /v1/entities/${entity.publicId}/journal-entries?from=${tx.date}&to=${tx.date}.`,
+    });
+  }
+  if (entry.status !== "posted") {
+    fail("document_not_open", `Journal entry ${entry.publicId} is ${entry.status}.`, { field: "journal_entry" });
+  }
+
+  const existing = await ctx.db
+    .query("bankTransactions")
+    .withIndex("by_entity_status", (q) => q.eq("entityId", entity._id))
+    .filter((q) => q.eq(q.field("journalEntryId"), entry._id))
+    .first();
+  if (existing) {
+    fail("conflict", `Journal entry ${entry.publicId} is already matched to bank line ${existing.publicId}.`, {
+      field: "journal_entry",
+      hint: "One entry, one statement line. If the entry covers several lines, split it, or categorize this line on its own.",
+      details: { bank_transaction: existing.publicId, date: existing.date, amount: existing.amount },
+    });
+  }
+
+  const bankAccount = (await ctx.db.get(tx.bankAccountId))!;
+  const lines = await ctx.db
+    .query("journalLines")
+    .withIndex("by_entry", (q) => q.eq("journalEntryId", entry._id))
+    .collect();
+  const onThisAccount = lines.filter((l) => l.accountId === bankAccount.accountId);
+  const moved = onThisAccount.reduce((a, l) => a + l.amount, 0);
+
+  if (onThisAccount.length === 0) {
+    const glAccount = (await ctx.db.get(bankAccount.accountId))!;
+    fail("invalid_field", `Journal entry ${entry.publicId} does not touch ${glAccount.code} ${glAccount.name}.`, {
+      field: "journal_entry",
+      hint: "An entry can only explain a statement line if it moved the account the statement is for. If this movement is genuinely not booked yet, categorize the line instead.",
+      details: { bank_account: bankAccount.name, gl_account: glAccount.code },
+    });
+  }
+  if (moved !== tx.amount) {
+    fail("invalid_field", `Journal entry ${entry.publicId} moves ${formatMinor(moved, tx.currency)} on this account; the line is ${formatMinor(tx.amount, tx.currency)}.`, {
+      field: "journal_entry",
+      hint: "They have to agree exactly, or linking them would leave the bank account reconciled to a number it never held.",
+      details: { entry_amount: moved, bank_line: tx.amount, currency: tx.currency },
+    });
+  }
+
+  await ctx.db.patch(tx._id, {
+    status: "matched",
+    matchedType: "journal_entry",
+    matchedId: entry.publicId,
+    journalEntryId: entry._id,
+  });
+  await audit(ctx, {
+    entityId: entity._id,
+    action: "bank_transaction.match",
+    resourceType: "bank_transaction",
+    resourceId: tx.publicId,
+    summary: `Matched ${formatMinor(tx.amount, tx.currency)} to journal entry ${entry.publicId}, already posted.`,
+  });
+
+  return {
+    ...bankTransactionOut((await ctx.db.get(tx._id))!),
+    matched: { type: "journal_entry", id: entry.publicId },
+    posted: null,
+    note: "Nothing was posted — this entry was already in the books.",
+    journal_entry: journalEntryOut(entry, lines),
+  };
+}
+
 /** Match a bank line to a document — records the payment and clears the line. */
 export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "write");
   const entity = await loadEntity(ctx, input.params.entityId);
   const tx = await loadBankTransaction(ctx, entity._id, input.params.bankTransactionId);
   const body = asObject(input.body);
-  rejectUnknown(body, ["invoice", "bill", "document", "amount"], "POST .../bank-transactions/{id}/match");
+  rejectUnknown(body, ["invoice", "bill", "document", "journal_entry", "amount"], "POST .../bank-transactions/{id}/match");
 
   if (tx.status !== "unmatched") {
     fail("conflict", `This bank line is already ${tx.status}.`, {
@@ -346,6 +452,9 @@ export async function matchBankTransaction(ctx: WriteCtx, input: OpInput) {
       details: { matched: tx.matchedType ? { type: tx.matchedType, id: tx.matchedId } : undefined },
     });
   }
+
+  const entryRef = optStr(body, "journal_entry");
+  if (entryRef) return linkBankTransactionToEntry(ctx, entity, tx, entryRef, body);
 
   const kind = tx.amount > 0 ? ("invoice" as const) : ("bill" as const);
   const ref = optStr(body, kind) ?? optStr(body, "document");
@@ -565,9 +674,13 @@ export async function unmatchBankTransaction(ctx: WriteCtx, input: OpInput) {
 
   // Reverse the posting first, then unwind what it settled, so a refusal to
   // post into a closed period stops the whole thing rather than half of it.
+  // A line linked to an entry it did not create is the exception: that entry
+  // was posted by someone else and is not this line's to reverse. Undoing the
+  // link only says they are no longer believed to be the same event.
+  const linkedOnly = tx.matchedType === "journal_entry";
   let reversal = null;
   let applied = 0;
-  if (tx.journalEntryId) {
+  if (tx.journalEntryId && !linkedOnly) {
     const je = await ctx.db.get(tx.journalEntryId);
     if (je && je.status !== "void") {
       const originalLines = await ctx.db
@@ -638,7 +751,7 @@ export async function categorizeBankTransaction(ctx: WriteCtx, input: OpInput) {
   const entity = await loadEntity(ctx, input.params.entityId);
   const tx = await loadBankTransaction(ctx, entity._id, input.params.bankTransactionId);
   const body = asObject(input.body);
-  rejectUnknown(body, ["account", "splits", "description", "tax_code", "party", "memo"], "POST .../categorize");
+  rejectUnknown(body, ["account", "splits", "description", "tax_code", "party", "memo", "dimensions"], "POST .../categorize");
 
   if (tx.status !== "unmatched") {
     fail("conflict", `This bank line is already ${tx.status}.`, {
@@ -654,14 +767,17 @@ export async function categorizeBankTransaction(ctx: WriteCtx, input: OpInput) {
 
   // The categorization is the mirror of the bank movement, so a single account
   // or a set of splits that must add up to it.
-  type Split = { accountId: Id<"accounts">; code: string; role?: string; amount: number; taxCode?: Doc<"taxCodes">; description?: string };
+  type Split = {
+    accountId: Id<"accounts">; code: string; role?: string; amount: number;
+    taxCode?: Doc<"taxCodes">; description?: string; dimensions?: Record<string, string>;
+  };
   const splits: Split[] = [];
 
   if (body.splits !== undefined) {
     const raw = arr(body, "splits", { min: 1, max: 100 });
     for (let i = 0; i < raw.length; i++) {
       const s = asObject(raw[i], `\`splits[${i}]\``);
-      rejectUnknown(s, ["account", "amount", "description", "tax_code"], `splits[${i}]`);
+      rejectUnknown(s, ["account", "amount", "description", "tax_code", "dimensions"], `splits[${i}]`);
       const acc = await resolveAccount(ctx, entity._id, str(s, "account"), `splits[${i}].account`);
       const taxRef = optStr(s, "tax_code");
       splits.push({
@@ -671,13 +787,18 @@ export async function categorizeBankTransaction(ctx: WriteCtx, input: OpInput) {
         amount: assertInteger(num(s, "amount"), `splits[${i}].amount`),
         taxCode: taxRef ? await resolveTaxCode(ctx, entity._id, taxRef, `splits[${i}].tax_code`) : undefined,
         description: optStr(s, "description", { max: 1000 }),
+        dimensions: await validateDimensions(ctx, entity._id, optRecord(s, "dimensions"), `splits[${i}].dimensions`),
       });
     }
     const sum = splits.reduce((a, s) => a + s.amount, 0);
     if (sum !== Math.abs(tx.amount)) {
       fail("invalid_field", "The splits do not add up to the bank line.", {
         field: "splits",
-        hint: `Splits total ${sum}, the line is ${Math.abs(tx.amount)}. Amounts are positive; the direction comes from the bank line.`,
+        hint:
+          `Splits total ${sum}, the line is ${Math.abs(tx.amount)}. Amounts are signed against the ` +
+          `line's own direction: positive is the ordinary side, negative is the opposite one. A ` +
+          `${Math.abs(tx.amount)} payroll debit splits into gross wages positive and withheld ` +
+          `deductions negative; a net payout splits into sales positive and fees negative.`,
         details: { splits_total: sum, transaction_amount: Math.abs(tx.amount) },
       });
     }
@@ -700,69 +821,75 @@ export async function categorizeBankTransaction(ctx: WriteCtx, input: OpInput) {
       role: acc.role,
       amount: Math.abs(tx.amount),
       taxCode: taxRef ? await resolveTaxCode(ctx, entity._id, taxRef, "tax_code") : undefined,
+      dimensions: await validateDimensions(ctx, entity._id, optRecord(body, "dimensions"), "dimensions"),
     });
   }
 
   const description = optStr(body, "description") ?? tx.description;
   const outflow = tx.amount < 0;
-  const postings = [];
 
+  // A statement line is gross and a category split is a document line, so this
+  // is `parseLines` + `buildPostings` with the bank account standing in for
+  // AR/AP — the same path an expense takes. It used to derive the tax postings
+  // here instead, which meant every rule that lives in `buildPostings` had to
+  // be repeated and one was not: a reverse-charge code produced only the input
+  // leg, so the tax owed never reached the return and the expense was booked
+  // net of a tax the vendor never charged.
   for (const s of splits) {
-    // Money out debits the category; money in credits it.
-    const gross = s.amount;
-    const ratePpm = s.taxCode?.ratePpm ?? 0;
-    const reclaimable = Boolean(s.taxCode?.reclaimable) && outflow;
-    const taxAmount = ratePpm === 0 ? 0 : taxInGross(gross, ratePpm);
-    const net = gross - taxAmount;
-
-    // Tax is inside the bank amount — a statement line is always gross.
-    const categoryAmount = reclaimable || !outflow ? net : gross;
-    postings.push({
-      accountId: s.accountId,
-      accountCode: s.code,
-      accountRole: s.role,
-      description: s.description ?? description,
-      amount: outflow ? categoryAmount : -categoryAmount,
-      currency: tx.currency,
-      taxCodeId: s.taxCode?._id,
-      taxCode: s.taxCode?.code,
-      partyId: party?._id,
-    });
-
-    if (taxAmount !== 0 && s.taxCode) {
-          const role = outflow
-        ? (s.taxCode.inputAccountRole ?? "tax_input")
-        : (s.taxCode.outputAccountRole ?? "tax_output");
-      if (outflow && !reclaimable) {
-        // Non-reclaimable purchase tax stayed inside categoryAmount above.
-      } else {
-        const taxAccount = await requireRole(ctx, entity._id, role, `book ${s.taxCode.code} on a bank line`);
-        postings.push({
-          accountId: taxAccount._id,
-          accountCode: taxAccount.code,
-          accountRole: taxAccount.role,
-          description: `${s.taxCode.code} on ${net}`,
-          amount: outflow ? taxAmount : -taxAmount,
-          currency: tx.currency,
-          taxCodeId: s.taxCode._id,
-          taxCode: s.taxCode.code,
-          taxableBase: net,
-          taxDirection: outflow ? ("input" as const) : ("output" as const),
-          partyId: party?._id,
-        });
-      }
+    const t = s.taxCode;
+    if (t && t.appliesTo !== "both" && t.appliesTo !== (outflow ? "purchases" : "sales")) {
+      fail("invalid_field", `Tax code ${t.code} applies to ${t.appliesTo}, but this line is money ${outflow ? "out" : "in"}.`, {
+        field: "tax_code",
+        hint: `Pick a code whose applies_to is "${outflow ? "purchases" : "sales"}" or "both". List them with GET /v1/entities/${entity.publicId}/tax-codes?applies_to=${outflow ? "purchases" : "sales"}.`,
+      });
     }
   }
 
-  postings.push({
-    accountId: glAccount._id,
-    accountCode: glAccount.code,
-    accountRole: glAccount.role,
-    description,
-    amount: tx.amount,
-    currency: tx.currency,
-    partyId: party?._id,
+  const parsed: ParsedLine[] = splits.map((s, i) => {
+    const ratePpm = s.taxCode?.ratePpm ?? 0;
+    // Reverse charge is a purchase-side rule; the guard above has already
+    // refused the code on a money-in line, so this cannot disagree with the
+    // side `buildPostings` is given.
+    const reverseCharge = outflow && s.taxCode?.kind === "reverse_charge";
+    // Reverse-charge tax is not inside the payment — the vendor did not charge
+    // it — so the statement amount is the net, not the gross.
+    const taxAmount = ratePpm === 0 ? 0 : reverseCharge ? taxOnNet(s.amount, ratePpm) : taxInGross(s.amount, ratePpm);
+    const netAmount = reverseCharge ? s.amount : s.amount - taxAmount;
+    return {
+      lineNo: i + 1,
+      description: s.description ?? description,
+      accountId: s.accountId,
+      accountCode: s.code,
+      accountRole: s.role,
+      netAmount,
+      taxCodeId: s.taxCode?._id,
+      taxCode: s.taxCode?.code,
+      taxCodeDoc: s.taxCode,
+      taxAmount,
+      taxRatePpm: s.taxCode ? ratePpm : undefined,
+      grossAmount: netAmount + taxAmount,
+      dimensions: s.dimensions,
+    };
   });
+
+  const postings = await buildPostings(ctx, entity, parsed, {
+    side: outflow ? "purchases" : "sales",
+    currency: tx.currency,
+    fxRate: await requireRate(
+      ctx, entity._id, entity.publicId, tx.currency, entity.functionalCurrency, tx.date,
+    ),
+    partyId: party?._id,
+    counterAccount: glAccount,
+    sign: 1,
+  });
+  // `buildPostings` derives the counter leg from what the counterparty is owed,
+  // which on a bank line is the money that moved — including the reverse-charge
+  // case, where the tax is excluded from both because it never left the account.
+  // That equality is the whole reason this can share the document path, so it is
+  // asserted rather than assumed.
+  const cashLeg = postings.filter((l) => l.accountId === glAccount._id);
+  for (const l of cashLeg) l.description = description;
+  assertCashLegMatchesBank(postings, glAccount._id, tx.amount, tx.publicId);
 
   const { entry, lines } = await postEntry(ctx, {
     entity,

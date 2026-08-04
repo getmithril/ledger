@@ -109,9 +109,11 @@ export const MUTATION_OPS: Record<string, MutationOp> = {
   createInvoice: (ctx, i) => trade.createTradeDocument(ctx, i, "invoice"),
   postInvoice: (ctx, i) => trade.postTradeDocumentOp(ctx, i, "invoice"),
   voidInvoice: (ctx, i) => trade.voidTradeDocument(ctx, i, "invoice"),
+  writeOffInvoice: (ctx, i) => trade.writeOffTradeDocument(ctx, i, "invoice"),
   createBill: (ctx, i) => trade.createTradeDocument(ctx, i, "bill"),
   postBill: (ctx, i) => trade.postTradeDocumentOp(ctx, i, "bill"),
   voidBill: (ctx, i) => trade.voidTradeDocument(ctx, i, "bill"),
+  writeOffBill: (ctx, i) => trade.writeOffTradeDocument(ctx, i, "bill"),
 
   createCreditNote: creditNotes.createCreditNote,
   applyCreditNote: creditNotes.applyCreditNoteOp,

@@ -160,6 +160,7 @@ export async function postEntry(ctx: WriteCtx, input: PostEntryInput): Promise<P
         taxableBase: l.taxableBase,
         taxDirection: l.taxDirection,
         partyId: l.partyId,
+        ...(await partyNaming(ctx, l.partyId)),
         dimensions: l.dimensions,
         date,
         periodKey: period,
@@ -171,6 +172,15 @@ export async function postEntry(ctx: WriteCtx, input: PostEntryInput): Promise<P
   const entry = (await ctx.db.get(entryId))!;
   const lines = await Promise.all(lineIds.map(async (id) => (await ctx.db.get(id))!));
   return { entry, lines };
+}
+
+/** A line's party by name, denormalised at post time. The internal id alone is
+ *  useless to a caller — this API never puts one on the wire — so a manual
+ *  journal that named a party looked, in the response, as if it had dropped it. */
+async function partyNaming(ctx: WriteCtx, partyId?: Id<"parties">) {
+  if (!partyId) return {};
+  const party = await ctx.db.get(partyId);
+  return party ? { partyPublicId: party.publicId, partyName: party.name } : {};
 }
 
 function missingRate(line: PostingLine, entity: Doc<"entities">, index: number): never {
@@ -231,6 +241,8 @@ export async function reverseEntry(
       taxableBase: l.taxableBase === undefined ? undefined : -l.taxableBase,
       taxDirection: l.taxDirection,
       partyId: l.partyId,
+      partyPublicId: l.partyPublicId,
+      partyName: l.partyName,
       dimensions: l.dimensions,
     })),
   });

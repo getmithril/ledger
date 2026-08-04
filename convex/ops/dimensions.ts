@@ -17,6 +17,7 @@ import { asObject, bool, optStr, rejectUnknown, str } from "../lib/request";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
 import { loadAxis, matchesDimensions, parseDimensionFilter } from "../model/dimensions";
+import { latestPostingDate } from "./reports";
 import type { OpInput } from "./types";
 
 const KEY_RE = /^[a-z][a-z0-9_]{0,40}$/;
@@ -71,15 +72,24 @@ export async function listDimensions(ctx: ReadCtx, input: OpInput) {
   // Coverage: of the P&L movement in the window, how much carries this axis?
   // An axis nobody actually tags is worse than no axis, and this is how you
   // find out without reading every line.
-  const range = resolveRange(q.period ?? "this_year", { today: ctx.today, from: q.from, to: q.to });
-  const lines = (
+  //
+  // The window defaults to the year the books are in rather than the year the
+  // clock is in. A firm writing up 2025 in 2026 was told every axis had zero
+  // coverage and nothing said the window was empty — which reads as "nobody
+  // tagged anything", the exact failure this number exists to surface.
+  const allPosted = (
     await ctx.db
       .query("journalLines")
-      .withIndex("by_entity_date", (qq) =>
-        qq.eq("entityId", entity._id).gte("date", range.from).lte("date", range.to),
-      )
+      .withIndex("by_entity_date", (qq) => qq.eq("entityId", entity._id))
       .collect()
   ).filter((l) => l.status === "posted");
+
+  const explicit = q.period !== undefined || q.from !== undefined || q.to !== undefined;
+  const latest = latestPostingDate(allPosted);
+  const range = explicit
+    ? resolveRange(q.period, { today: ctx.today, from: q.from, to: q.to })
+    : resolveRange(latest ? latest.slice(0, 4) : "this_year", { today: ctx.today });
+  const lines = allPosted.filter((l) => l.date >= range.from && l.date <= range.to);
 
   const accounts = new Map(
     (
@@ -97,7 +107,14 @@ export async function listDimensions(ctx: ReadCtx, input: OpInput) {
   return {
     object: "list",
     entity: entity.publicId,
-    coverage_period: { from: range.from, to: range.to, label: range.label },
+    coverage_period: {
+      from: range.from,
+      to: range.to,
+      label: range.label,
+      // Named so a caller reading 0% can tell an untagged year from an empty one.
+      defaulted: !explicit,
+      source: explicit ? "requested" : latest ? "latest year with postings" : "current year",
+    },
     data: axes.map((a) => {
       const tagged = pnlLines.filter((l) => l.dimensions?.[a.key]);
       const taggedAmount = tagged.reduce((acc, l) => acc + Math.abs(l.baseAmount), 0);

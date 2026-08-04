@@ -42,6 +42,12 @@ const PAGE = {
   cursor: "Opaque cursor from `page.next_cursor`.",
 } as const;
 
+/** Every void takes the same two, and neither is required. */
+const VOID = {
+  reason: "Why it is being reversed. Goes on the audit row.",
+  date: "Date to post the reversal on; defaults to today.",
+} as const;
+
 export const ROUTES: Route[] = [
   // ------------------------------------------------------------- discovery
   {
@@ -58,7 +64,7 @@ export const ROUTES: Route[] = [
     method: "POST", path: "/v1/bootstrap", op: "bootstrapOrganization", kind: "mutation", public: true, scope: "none",
     group: "Discovery",
     summary: "Create an organization and its first API key. The only unauthenticated write.",
-    body: { name: "Organization name.", key_name: "Optional label for the key." },
+    body: { name: "Organization name.", key_name: "Optional label for the key.", signup_token: "Required only where the deployment sets LEDGER_SIGNUP_TOKEN." },
   },
   {
     method: "GET", path: "/v1/jurisdictions", op: "listJurisdictions", kind: "query", public: true, scope: "none",
@@ -102,12 +108,18 @@ export const ROUTES: Route[] = [
     summary: "Open a set of books. Seeds the jurisdiction's chart of accounts and tax codes.",
     body: {
       name: "Trading name.",
+      legal_name: "Registered name, if it differs from the trading name.",
       jurisdiction: 'Country pack: "US" or "CH".',
       subdivision: "State (US) or canton (CH) — drives sales tax.",
       functional_currency: "ISO 4217; defaults to the jurisdiction's.",
+      fiscal_year_end: "MM-DD; defaults to the jurisdiction's.",
       accounting_basis: '"accrual" (default) or "cash".',
       tax_id: "EIN or UID; format-validated per jurisdiction.",
+      tax_registered: "false if the entity is below the registration threshold.",
       tax_filing_frequency: "monthly | quarterly | semiannual | annual.",
+      tax_scheme: "Jurisdiction scheme code, e.g. CH effective | saldo.",
+      address: "{line1, line2, city, region, postal_code, country}.",
+      seed_chart_of_accounts: "false to open the books empty instead of seeding the jurisdiction's chart.",
       external_id: "Your own id. Makes creation idempotent.",
     },
   },
@@ -119,6 +131,18 @@ export const ROUTES: Route[] = [
     method: "PATCH", path: E, op: "updateEntity", kind: "mutation", scope: "write",
     group: "Entities",
     summary: "Update entity settings. The functional currency is immutable by design.",
+    body: {
+      name: "Trading name.",
+      legal_name: "Registered name, if it differs.",
+      subdivision: "State (US) or canton (CH).",
+      accounting_basis: "accrual | cash.",
+      tax_id: "EIN or UID; format-validated per jurisdiction.",
+      tax_registered: "false if the entity is below the registration threshold.",
+      tax_filing_frequency: "monthly | quarterly | semiannual | annual.",
+      tax_scheme: "Jurisdiction scheme code, e.g. CH effective | saldo.",
+      address: "{line1, line2, city, region, postal_code, country}.",
+      status: "active | archived.",
+    },
   },
   {
     method: "GET", path: `${E}/overview`, op: "overview", kind: "query", scope: "read",
@@ -142,7 +166,19 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/accounts`, op: "createAccount", kind: "mutation", scope: "write",
     group: "Chart of accounts", summary: "Add an account.",
-    body: { code: "Account number.", name: "Account name.", type: "asset|liability|equity|income|expense.", role: "Optional neutral role." },
+    body: {
+      code: "Account number.",
+      name: "Account name.",
+      type: "asset|liability|equity|income|expense.",
+      subtype: "Which line of the statements it appears on, e.g. other_current_liability.",
+      role: "Optional neutral role, e.g. deferred_revenue — makes it addressable as role:<role>.",
+      parent_code: "Roll this account up under another.",
+      currency: "Only for an account held in one foreign currency.",
+      description: "What belongs in it.",
+      default_tax_code: "Tax code to assume on lines that name this account.",
+      is_active: "false to archive.",
+      external_id: "Your id; makes creation idempotent.",
+    },
   },
   {
     method: "GET", path: `${E}/accounts/:accountRef`, op: "getAccount", kind: "query", scope: "read",
@@ -152,6 +188,19 @@ export const ROUTES: Route[] = [
   {
     method: "PATCH", path: `${E}/accounts/:accountRef`, op: "updateAccount", kind: "mutation", scope: "write",
     group: "Chart of accounts", summary: "Rename, re-role, or archive an account.",
+    body: {
+      name: "Account name.",
+      type: "asset|liability|equity|income|expense.",
+      subtype: "Which line of the statements it appears on.",
+      role: "Neutral role, e.g. deferred_revenue.",
+      parent_code: "Roll this account up under another.",
+      currency: "Only for an account held in one foreign currency.",
+      description: "What belongs in it.",
+      default_tax_code: "Tax code to assume on lines that name this account.",
+      is_active: "false to archive.",
+      external_id: "Your id.",
+    },
+    hint: "`code` is immutable — an account number that moves invalidates every report already issued.",
   },
   {
     method: "GET", path: `${E}/tax-codes`, op: "listTaxCodes", kind: "query", scope: "read",
@@ -165,11 +214,40 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/tax-codes`, op: "createTaxCode", kind: "mutation", scope: "write",
     group: "Chart of accounts", summary: "Add a tax code — e.g. a combined local sales tax rate.",
-    body: { code: "Short code.", name: "Description.", rate_ppm: "Parts per million: 8.1% is 81000, 8.625% is 86250.", rate_bp: "Basis points, still accepted where the rate has at most two decimals: 8.1% is 810.", kind: "vat|sales_tax|zero_rated|exempt|reverse_charge|out_of_scope.", applies_to: "sales|purchases|both." },
+    body: {
+      code: "Short code.",
+      name: "Description.",
+      rate_ppm: "Parts per million: 8.1% is 81000, 8.625% is 86250.",
+      rate_bp: "Basis points, still accepted where the rate has at most two decimals: 8.1% is 810.",
+      kind: "vat|sales_tax|zero_rated|exempt|reverse_charge|out_of_scope.",
+      applies_to: "sales|purchases|both.",
+      reclaimable: "true if purchase tax under this code is recoverable (VAT), false if it is a cost (US sales tax).",
+      output_account_role: "Where tax collected is credited. Defaults to tax_output.",
+      input_account_role: "Where recoverable tax is debited. Defaults to tax_input.",
+      report_box: "Which box of the jurisdiction's return this code feeds.",
+      subdivision: "State or canton this rate belongs to.",
+      note: "Guidance for whoever picks this code.",
+      is_active: "false to archive.",
+    },
   },
   {
     method: "PATCH", path: `${E}/tax-codes/:taxCodeRef`, op: "updateTaxCode", kind: "mutation", scope: "write",
     group: "Chart of accounts", summary: "Change a tax code. Already-posted entries keep their original rate.",
+    body: {
+      name: "Description.",
+      rate_ppm: "Parts per million: 8.1% is 81000, 8.625% is 86250.",
+      rate_bp: "Basis points, where the rate has at most two decimals.",
+      kind: "vat|sales_tax|zero_rated|exempt|reverse_charge|out_of_scope.",
+      applies_to: "sales|purchases|both.",
+      reclaimable: "true if purchase tax under this code is recoverable.",
+      output_account_role: "Where tax collected is credited.",
+      input_account_role: "Where recoverable tax is debited.",
+      report_box: "Which box of the return this code feeds.",
+      subdivision: "State or canton this rate belongs to.",
+      note: "Guidance for whoever picks this code.",
+      is_active: "false to archive.",
+    },
+    hint: "`code` is immutable. A rate change applies to entries posted after it — never to entries already filed.",
   },
 
   // ---------------------------------------------------------------- parties
@@ -186,7 +264,21 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/parties`, op: "createParty", kind: "mutation", scope: "write",
     group: "Customers & vendors", summary: "Create a customer or vendor.",
-    body: { name: "Legal or trading name.", kind: "customer|vendor|both|employee.", external_id: "Your id; makes this idempotent." },
+    body: {
+      name: "Legal or trading name.",
+      kind: "customer|vendor|both|employee.",
+      email: "Primary contact address.",
+      phone: "Contact number.",
+      tax_id: "Their VAT/UID/EIN.",
+      address: "{line1, line2, city, region, postal_code, country}.",
+      currency: "The currency you normally invoice or are invoiced in.",
+      payment_terms_days: "Days to due date; drives the default due_date on their documents.",
+      default_account_code: "Account to assume on their document lines.",
+      default_tax_code: "Tax code to assume on their document lines.",
+      notes: "Anything worth carrying between sessions.",
+      is_active: "false to archive.",
+      external_id: "Your id; makes this idempotent.",
+    },
   },
   {
     method: "GET", path: `${E}/parties/:partyRef`, op: "getParty", kind: "query", scope: "read",
@@ -195,6 +287,21 @@ export const ROUTES: Route[] = [
   {
     method: "PATCH", path: `${E}/parties/:partyRef`, op: "updateParty", kind: "mutation", scope: "write",
     group: "Customers & vendors", summary: "Update a party.",
+    body: {
+      name: "Legal or trading name.",
+      kind: "customer|vendor|both|employee.",
+      email: "Primary contact address.",
+      phone: "Contact number.",
+      tax_id: "Their VAT/UID/EIN.",
+      address: "{line1, line2, city, region, postal_code, country}.",
+      currency: "The currency you normally invoice or are invoiced in.",
+      payment_terms_days: "Days to due date.",
+      default_account_code: "Account to assume on their document lines.",
+      default_tax_code: "Tax code to assume on their document lines.",
+      notes: "Anything worth carrying between sessions.",
+      is_active: "false to archive.",
+      external_id: "Your id.",
+    },
   },
 
   // --------------------------------------------------------------- invoices
@@ -202,7 +309,7 @@ export const ROUTES: Route[] = [
     method: "GET", path: `${E}/invoices`, op: "listInvoices", kind: "query", scope: "read",
     group: "Sales", summary: "Sales invoices.",
     params: {
-      status: "Comma-separated: draft,open,partially_paid,paid,void.",
+      status: "Comma-separated: draft,open,partially_paid,paid,written_off,void.",
       party: "Filter by customer.",
       overdue: "true for past-due only.",
       unpaid: "true for anything outstanding.",
@@ -237,11 +344,28 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/invoices/:docId/post`, op: "postInvoice", kind: "mutation", scope: "write",
     group: "Sales", summary: "Post a draft invoice to the ledger.",
+    hint: "No body. The invoice already carries its lines; posting only moves it out of draft.",
   },
   {
     method: "POST", path: `${E}/invoices/:docId/void`, op: "voidInvoice", kind: "mutation", scope: "write",
     group: "Sales", summary: "Void an unpaid invoice and reverse its entry.",
+    body: VOID,
     hint: "A paid invoice cannot be voided — issue a credit note instead.",
+  },
+  {
+    method: "POST", path: `${E}/invoices/:docId/write-off`, op: "writeOffInvoice", kind: "mutation", scope: "write",
+    group: "Sales",
+    summary: "Write off a receivable that will not be collected, and close it in the ageing.",
+    body: {
+      amount: "How much to write off, in the invoice's own currency. Defaults to the whole outstanding balance.",
+      account: "Where the loss goes. Defaults to role:bad_debt.",
+      date: "When it was judged uncollectible; defaults to today.",
+      reason: "Why — the bankruptcy, the settlement, the decision. Goes on the memo and the audit row.",
+    },
+    hint:
+      "Not a credit note and not a void: the sale happened and the tax on it was declared, so revenue " +
+      "and an already-filed return must not move. Doing this as a manual journal instead posts the right " +
+      "trial balance and leaves the invoice open, so the ageing report and the control account disagree.",
   },
 
   // ------------------------------------------------------------------ bills
@@ -249,7 +373,7 @@ export const ROUTES: Route[] = [
     method: "GET", path: `${E}/bills`, op: "listBills", kind: "query", scope: "read",
     group: "Purchases", summary: "Purchase bills.",
     params: {
-      status: "Comma-separated.",
+      status: "Comma-separated: draft,open,partially_paid,paid,written_off,void.",
       party: "Filter by vendor.",
       overdue: "true for past-due only.",
       unpaid: "true for anything outstanding.",
@@ -278,10 +402,23 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/bills/:docId/post`, op: "postBill", kind: "mutation", scope: "write",
     group: "Purchases", summary: "Post a draft bill.",
+    hint: "No body. The bill already carries its lines; posting only moves it out of draft.",
   },
   {
     method: "POST", path: `${E}/bills/:docId/void`, op: "voidBill", kind: "mutation", scope: "write",
     group: "Purchases", summary: "Void an unpaid bill and reverse its entry.",
+    body: VOID,
+  },
+  {
+    method: "POST", path: `${E}/bills/:docId/write-off`, op: "writeOffBill", kind: "mutation", scope: "write",
+    group: "Purchases",
+    summary: "Write off a payable that will never be paid, and close it in the ageing.",
+    body: {
+      amount: "How much to write off, in the bill's own currency. Defaults to the whole outstanding balance.",
+      account: "Where the gain goes. Defaults to role:bad_debt.",
+      date: "When it was released; defaults to today.",
+      reason: "Why — the statute of limitations, the settlement, the vendor gone. Goes on the memo and the audit row.",
+    },
   },
 
   // ----------------------------------------------------------- credit notes
@@ -302,9 +439,20 @@ export const ROUTES: Route[] = [
     summary: "Credit a customer or vendor, reversing revenue and tax in the current period.",
     body: {
       direction: '"customer" (default) reduces receivables; "vendor" reduces payables.',
-      party: "Who is being credited.",
+      party: "Who is being credited. `customer` and `vendor` are accepted as the direction-specific aliases.",
+      customer: "Alias for `party` on a customer credit note.",
+      vendor: "Alias for `party` on a vendor credit note.",
+      date: "YYYY-MM-DD; defaults to today.",
+      currency: "Must be the currency of anything it is applied to.",
+      fx_rate: "Override the rate on file for this date.",
       lines: "Same shape as an invoice line; state amounts positive.",
-      apply_to: "[{invoice, amount}] to apply it immediately.",
+      tax_inclusive: "true if the amounts already include tax.",
+      default_tax_code: "Tax code to assume on lines that name none.",
+      apply_to: "[{invoice|bill, amount}] to apply it immediately.",
+      reason: "Why it was raised.",
+      number: "Your own credit-note number; one is generated otherwise.",
+      documents: "[document_id] — attach the paper in the same call.",
+      external_id: "Your id; makes this idempotent.",
     },
   },
   {
@@ -314,6 +462,7 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/credit-notes/:creditNoteId/apply`, op: "applyCreditNote", kind: "mutation", scope: "write",
     group: "Sales", summary: "Apply an open credit note to one or more documents.",
+    body: { apply_to: "[{invoice|bill, amount}] — amount in the document's own currency. Omit `amount` to apply what is left, up to what the document owes." },
   },
 
   // --------------------------------------------------------------- payments
@@ -335,10 +484,21 @@ export const ROUTES: Route[] = [
     summary: "Record a payment and settle the documents it pays.",
     body: {
       direction: '"received" or "made".',
+      party: "Who paid or was paid. `customer` and `vendor` are accepted as the direction-specific aliases.",
+      customer: "Alias for `party` on a received payment.",
+      vendor: "Alias for `party` on a payment made.",
+      date: "YYYY-MM-DD; defaults to today.",
       amount: "Minor units, positive.",
+      currency: "The currency the money moved in; defaults to the account's.",
+      fx_rate: "Override the rate on file for this date.",
       account: 'Cash/bank account — id, code, or "role:bank".',
-      allocations: "[{invoice|bill, amount}] — what it settles.",
+      allocations: "[{invoice|bill, amount}] — what it settles. Amounts are in the document's own currency.",
       auto_apply: '"oldest_first" to allocate automatically across that party\'s open documents.',
+      fees: "Bank or processor fee withheld from the payment, so the cash leg is what actually moved.",
+      method: "How it was paid — bank_transfer, card, cash, cheque.",
+      reference: "The payment reference the counterparty will quote.",
+      memo: "Memo for the journal entry.",
+      external_id: "Your id; makes this idempotent.",
     },
   },
   {
@@ -348,6 +508,7 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/payments/:paymentId/void`, op: "voidPayment", kind: "mutation", scope: "write",
     group: "Money", summary: "Void a payment, reverse the entry, and reopen what it settled.",
+    body: VOID,
   },
 
   // --------------------------------------------------------------- expenses
@@ -365,7 +526,23 @@ export const ROUTES: Route[] = [
     method: "POST", path: `${E}/expenses`, op: "createExpense", kind: "mutation", scope: "write",
     group: "Money",
     summary: "Record a card or cash purchase — bill and payment in one document.",
-    body: { paid_from: "The account the money left.", lines: "[{account, amount, tax_code}].", vendor: "Optional." },
+    body: {
+      date: "YYYY-MM-DD; defaults to today.",
+      vendor: "Who was paid. Optional. `party` is accepted as an alias.",
+      party: "Alias for `vendor`.",
+      paid_from: "The account the money left — id, code, or \"role:bank\".",
+      account: "Shorthand for a single-line expense, instead of `lines`.",
+      currency: "The currency it was paid in; defaults to the entity's functional currency.",
+      fx_rate: "Override the rate on file for this date.",
+      lines: "[{account, amount, tax_code, description, dimensions}].",
+      tax_inclusive: "true if the amounts already include tax.",
+      default_tax_code: "Tax code to assume on lines that name none.",
+      create_party_if_missing: "true to create the vendor on the fly.",
+      documents: "[document_id] — attach the receipt in the same call.",
+      memo: "Memo for the journal entry.",
+      reference: "The vendor's own reference.",
+      external_id: "Your id; makes this idempotent.",
+    },
   },
   {
     method: "GET", path: `${E}/expenses/:expenseId`, op: "getExpense", kind: "query", scope: "read",
@@ -374,6 +551,7 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/expenses/:expenseId/void`, op: "voidExpense", kind: "mutation", scope: "write",
     group: "Money", summary: "Void an expense and reverse its entry.",
+    body: VOID,
   },
 
   // -------------------------------------------------------- journal entries
@@ -397,10 +575,16 @@ export const ROUTES: Route[] = [
     summary: "Post a manual journal entry. The escape hatch for anything the documents cannot express.",
     body: {
       date: "YYYY-MM-DD.",
-      lines: "[{account, amount}] with signed amounts (positive debits), or [{account, debit}] / [{account, credit}].",
+      lines: "[{account, amount, description, party, tax_code, dimensions, currency, fx_rate}] with signed amounts (positive debits), or [{account, debit}] / [{account, credit}].",
       memo: "Why this entry exists.",
+      status: '"posted" (default) or "draft".',
+      currency: "Default currency for the lines; defaults to the entity's functional currency.",
+      fx_rate: "Default rate for the lines, overriding what is on file for the date.",
+      source_type: "What produced this entry, if not a person. Defaults to \"manual\".",
+      documents: "[document_id] — attach the supporting paper in the same call.",
+      external_id: "Your id; makes this idempotent.",
     },
-    hint: "Debits must equal credits in the functional currency.",
+    hint: "Debits must equal credits in the functional currency. `party` on a line puts the movement in that party's ledger — needed whenever a manual entry touches receivables or payables.",
   },
   {
     method: "GET", path: `${E}/journal-entries/:journalEntryId`, op: "getJournalEntry", kind: "query", scope: "read",
@@ -409,6 +593,7 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/journal-entries/:journalEntryId/void`, op: "voidJournalEntry", kind: "mutation", scope: "write",
     group: "Ledger", summary: "Reverse a manual entry. Nothing is ever deleted.",
+    body: VOID,
   },
 
   // ------------------------------------------------------------------- bank
@@ -419,6 +604,16 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/bank-accounts`, op: "createBankAccount", kind: "mutation", scope: "write",
     group: "Bank", summary: "Register a bank account against a GL account.",
+    body: {
+      name: "What to call it, e.g. \"Frost Bank checking\".",
+      account: "The GL account it posts to — id, code, or \"role:bank\".",
+      currency: "ISO 4217; defaults to the entity's functional currency.",
+      institution: "Bank name.",
+      identifier: "Account number or IBAN, as it appears on the statement.",
+      opening_balance: "The statement balance the feed starts from. Recorded for reconciliation; it posts nothing — book the opening balance as a journal entry.",
+      is_active: "false to archive.",
+      external_id: "Your id; makes creation idempotent and is what `bank_account` accepts on import.",
+    },
   },
   {
     method: "GET", path: `${E}/bank-transactions`, op: "listBankTransactions", kind: "query", scope: "read",
@@ -446,7 +641,13 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/bank-transactions/:bankTransactionId/match`, op: "matchBankTransaction", kind: "mutation", scope: "write",
     group: "Bank", summary: "Match a line to an invoice or bill and settle it.",
-    body: { invoice: "Invoice this settles, when money came in.", bill: "Bill this settles, when money went out.", amount: "Part-settlement, in the document's own currency. Defaults to the whole line." },
+    body: {
+      invoice: "Invoice this settles, when money came in.",
+      bill: "Bill this settles, when money went out.",
+      document: "Either of the above, when you would rather not name the side.",
+      journal_entry: "An entry already posted that this line is the bank side of — payroll run as a manual journal, an expense recorded with `paid_from`, an opening balance. Posts nothing; it records that the line and the entry are the same event, and refuses unless the entry moves this account by exactly the line.",
+      amount: "Part-settlement, in the document's own currency. Defaults to the whole line.",
+    },
   },
   {
     method: "POST", path: `${E}/bank-transactions/:bankTransactionId/unmatch`, op: "unmatchBankTransaction", kind: "mutation", scope: "write",
@@ -458,11 +659,25 @@ export const ROUTES: Route[] = [
     method: "POST", path: `${E}/bank-transactions/:bankTransactionId/categorize`, op: "categorizeBankTransaction", kind: "mutation", scope: "write",
     group: "Bank",
     summary: "Book a line straight to an account, or split it across several.",
-    body: { account: "Where it belongs.", splits: "[{account, amount}] for more than one.", tax_code: "Statement amounts are gross; tax is extracted." },
+    body: {
+      account: "Where it belongs — one account for the whole line.",
+      splits: "[{account, amount, tax_code, description}] to divide it. Amounts are signed against the line's own direction: positive is the ordinary side, negative is the opposite one, and they must sum to the line. A payroll debit splits into gross wages positive and withheld deductions negative; a net Stripe payout splits into sales positive and processing fees negative.",
+      tax_code: "Statement amounts are gross, so tax is extracted rather than added. Also settable per split.",
+      party: "Counterparty, if it is worth recording.",
+      dimensions: '{axis: value} for the whole line. Also settable per split.',
+      description: "Overrides the statement narrative on the posting.",
+      memo: "Memo for the journal entry.",
+    },
   },
   {
     method: "POST", path: `${E}/reconciliations`, op: "reconcileBankAccount", kind: "mutation", scope: "write",
     group: "Bank", summary: "Check the ledger against a statement balance on a date.",
+    body: {
+      bank_account: "Which account — id, name, or external id.",
+      statement_date: "The statement's closing date.",
+      statement_balance: "The closing balance on that date, in minor units.",
+    },
+    hint: "A difference with every line classified is usually a document settled at a rate other than the one the bank moved, or an entry posted outside the feed.",
   },
 
   // ------------------------------------------------------------- dimensions
@@ -483,13 +698,25 @@ export const ROUTES: Route[] = [
     body: {
       key: "Machine key used on journal lines, e.g. cost_center.",
       name: "Human name.",
-      values: "[{code, name, owner}] — create them here rather than one by one.",
+      description: "What the axis is for.",
+      values: "[{code, name, description, owner, parent_code, external_id}] — create them here rather than one by one.",
       allow_ad_hoc_values: "true to let lines invent values. Off by default, so a typo is rejected rather than becoming a new cost centre.",
+      is_active: "false to archive.",
     },
+    hint:
+      "A value `code` has to survive a URL — letters, digits, dot, dash, underscore — because report filters " +
+      "read `?dimension=key:code`. Keep the client's own label, spaces and all, in `name`.",
   },
   {
     method: "PATCH", path: `${E}/dimensions/:axisRef`, op: "updateDimensionAxis", kind: "mutation", scope: "write",
     group: "Dimensions", summary: "Rename an axis, or archive it.",
+    body: {
+      name: "Display name.",
+      description: "What the axis is for.",
+      allow_ad_hoc_values: "true to let new values be created by using them. Decided once per axis, never per line.",
+      is_active: "false to archive.",
+    },
+    hint: "`key` is immutable — it is what report filters and journal lines refer to.",
   },
   {
     method: "GET", path: `${E}/dimensions/:axisRef/values`, op: "listDimensionValues", kind: "query", scope: "read",
@@ -501,11 +728,28 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/dimensions/:axisRef/values`, op: "createDimensionValue", kind: "mutation", scope: "write",
     group: "Dimensions", summary: "Add a value to an axis.",
-    body: { code: "Code used on journal lines.", name: "Human name.", owner: "Who answers for this cost centre or project." },
+    body: {
+      code: "Code used on journal lines and in `?dimension=axis:code`. Letters, digits, dot, dash and underscore.",
+      name: "Human name — free text, so the client's own label survives a code the URL can carry.",
+      description: "What belongs against this value.",
+      owner: "Who answers for this cost centre or project.",
+      parent_code: "Roll this value up under another.",
+      is_active: "false to archive.",
+      external_id: "Your id; makes creation idempotent.",
+    },
   },
   {
     method: "PATCH", path: `${E}/dimensions/:axisRef/values/:valueRef`, op: "updateDimensionValue", kind: "mutation", scope: "write",
     group: "Dimensions", summary: "Rename a value, reassign its owner, or archive it.",
+    body: {
+      name: "Human name.",
+      description: "What belongs against this value.",
+      owner: "Who answers for it.",
+      parent_code: "Roll this value up under another.",
+      is_active: "false to archive.",
+      external_id: "Your id.",
+    },
+    hint: "`code` is immutable — lines already tagged with it would otherwise change meaning.",
   },
 
   // ---------------------------------------------------------------- reports
@@ -610,7 +854,12 @@ export const ROUTES: Route[] = [
     method: "POST", path: `${E}/tax/returns/:periodKey/file`, op: "fileTaxReturn", kind: "mutation", scope: "write",
     group: "Tax",
     summary: "Freeze and file the return. Optionally posts the settlement entry.",
-    body: { reference: "Authority's confirmation reference.", post_settlement: "true to clear the tax accounts to a settlement liability." },
+    body: {
+      reference: "Authority's confirmation reference.",
+      note: "Anything worth keeping with the frozen figures.",
+      post_settlement: "true to clear the tax accounts to a settlement liability.",
+      settlement_date: "Date for that settlement entry; defaults to the end of the period.",
+    },
   },
   {
     method: "GET", path: `${E}/tax/filings`, op: "listTaxFilings", kind: "query", scope: "read",
@@ -625,10 +874,15 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: `${E}/periods/:periodKey/close`, op: "closePeriod", kind: "mutation", scope: "write",
     group: "Close", summary: "Lock a month. Refuses if bank lines in it are unclassified.",
+    body: {
+      note: "Why, or what was reviewed. Kept with the closed period.",
+      force: "true to close anyway when bank lines are still unclassified — only when they are genuinely out of scope.",
+    },
   },
   {
     method: "POST", path: `${E}/periods/:periodKey/reopen`, op: "reopenPeriod", kind: "mutation", scope: "admin",
     group: "Close", summary: "Unlock a closed month. Warns if a return covering it was filed.",
+    body: { reason: "Why it is being reopened. Required reading on the audit trail." },
   },
 
   // --------------------------------------------------------------- fx & docs
@@ -648,7 +902,14 @@ export const ROUTES: Route[] = [
     method: "POST", path: `${E}/fx-rates`, op: "createFxRates", kind: "mutation", scope: "write",
     group: "Multi-currency",
     summary: "Record exchange rates. Postings use the latest rate on or before their date.",
-    body: { date: "YYYY-MM-DD.", base: "From currency.", quote: "To currency; defaults to the functional one.", rate: "Rate × 100000000, as an integer.", rates: "Or an array of the above." },
+    body: {
+      date: "YYYY-MM-DD.",
+      base: "From currency.",
+      quote: "To currency; defaults to the functional one.",
+      rate: "Rate × 100000000, as an integer.",
+      source: "Where the rate came from — the ECB fixing, the bank, the customs assessment.",
+      rates: "Or an array of the above.",
+    },
   },
   {
     method: "GET", path: `${E}/documents`, op: "listDocuments", kind: "query", scope: "read",
@@ -676,8 +937,16 @@ export const ROUTES: Route[] = [
       external_id: "Your id — makes a retried upload idempotent.",
     },
     body: {
-      content_base64: "Base64 file content, with `name` and `mime_type` alongside — the JSON route.",
-      note: "Or send raw bytes as the body with Content-Type set and metadata in the query string.",
+      name: "Filename as it should read.",
+      mime_type: "Content type, e.g. application/pdf.",
+      size: "Byte length, if you know it.",
+      kind: "invoice | bill | receipt | statement | contract | other.",
+      notes: "Anything worth knowing about this evidence.",
+      linked_type: "What it evidences: invoice, bill, payment, expense, journal_entry, bank_transaction.",
+      linked_id: "The id of that thing.",
+      external_id: "Your id — makes a retried upload idempotent.",
+      storage_id: "An already-stored blob, instead of sending bytes.",
+      content_base64: "Base64 file content, with `name` and `mime_type` alongside — the JSON route for a tool-calling agent that cannot set a binary body.",
     },
     hint:
       "curl -X POST '.../documents/upload?name=bill.pdf&linked_type=bill&linked_id=bill_x' " +
@@ -687,7 +956,19 @@ export const ROUTES: Route[] = [
     method: "POST", path: `${E}/documents`, op: "createDocument", kind: "mutation", scope: "write",
     group: "Evidence",
     summary: "Register a document held elsewhere, by reference, with no file content.",
-    body: { name: "Filename.", external_id: "Where it actually lives.", linked_type: "What it evidences.", linked_id: "Which one." },
+    body: {
+      name: "Filename.",
+      external_id: "Where it actually lives — the id in the system that holds the bytes.",
+      mime_type: "Content type, if known.",
+      size: "Byte length, if known.",
+      kind: "invoice | bill | receipt | statement | contract | other.",
+      notes: "Anything worth knowing about it.",
+      linked_type: "What it evidences.",
+      linked_id: "Which one.",
+      storage_id: "An already-stored blob, if there is one.",
+      content_base64: "Sending content here makes it a real upload rather than a pointer.",
+    },
+    hint: "`has_content` on the response tells a pointer apart from a stored file.",
   },
   {
     method: "GET", path: `${E}/documents/:documentId`, op: "getDocument", kind: "query", scope: "read",
@@ -701,6 +982,14 @@ export const ROUTES: Route[] = [
   {
     method: "PATCH", path: `${E}/documents/:documentId`, op: "updateDocument", kind: "mutation", scope: "write",
     group: "Evidence", summary: "Rename a document, annotate it, or attach it to a different transaction.",
+    body: {
+      name: "Filename as it should read.",
+      notes: "Anything worth knowing about this evidence.",
+      kind: "invoice | bill | receipt | statement | contract | other.",
+      linked_type: "What it belongs to: invoice, bill, payment, expense, journal_entry, bank_transaction.",
+      linked_id: "The id of that thing.",
+      external_id: "Your id.",
+    },
   },
   {
     method: "DELETE", path: `${E}/documents/:documentId`, op: "deleteDocument", kind: "mutation", scope: "write",
@@ -733,8 +1022,9 @@ export const ROUTES: Route[] = [
     body: {
       summary: "Where the work stands, what is blocked, what the next session should do first.",
       todos: '[{description}] to open, [{id, status:"resolved"}] to close. Client-facing asks only.',
-      resolve: "[todo_id] shorthand.",
-      replace_todos: "true to cancel open to-dos not listed. Off by default.",
+      resolve: "[todo_id] shorthand for closing them.",
+      cancel: "[todo_id] for asks that are no longer wanted, as opposed to answered.",
+      replace_todos: "true to cancel open to-dos not listed. Off by default, because dropping a client's outstanding request by accident is the failure mode that matters.",
     },
     hint: "Call this at the end of every session, even when nothing was blocked.",
   },
@@ -751,6 +1041,7 @@ export const ROUTES: Route[] = [
       content: "Full replacement.",
       append: "Text to add instead.",
       section: 'Heading to append under, e.g. "Learnings". Created if absent.',
+      change_note: "What changed and why. Kept with the version.",
       expected_version: "Optimistic lock for full replacement.",
     },
   },

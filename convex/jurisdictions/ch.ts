@@ -47,6 +47,7 @@ const accounts: AccountTemplate[] = [
   { code: "2206", name: "Verbindlichkeiten Sozialversicherungen (AHV/IV/EO/ALV, BVG)", type: "liability", subtype: "payroll_liability", role: "payroll_liabilities" },
   { code: "2279", name: "Geschuldete direkte Steuern", type: "liability", subtype: "tax_liability", role: "income_tax_payable" },
   { code: "2300", name: "Passive Rechnungsabgrenzung", type: "liability", subtype: "other_current_liability", role: "accrued_liabilities" },
+  { code: "2301", name: "Erhaltene Anzahlungen und abgegrenzte Erträge", type: "liability", subtype: "other_current_liability", role: "deferred_revenue" },
   { code: "2450", name: "Darlehen", type: "liability", subtype: "long_term_liability" },
 
   // 2.8 — Eigenkapital
@@ -411,5 +412,6 @@ export const CH: JurisdictionPack = {
     "MWST-Pflicht ab CHF 100'000 Jahresumsatz (Art. 10 MWSTG). Darunter ist die Registrierung freiwillig.",
     "Abrechnung standardmässig quartalsweise; bei der Saldosteuersatzmethode halbjährlich.",
     "Dienstleistungsbezüge aus dem Ausland unterliegen der Bezugsteuer (MWST-BEZUG) — geschuldet und gleichzeitig als Vorsteuer abziehbar.",
+    "Wareneinfuhren: die Einfuhrsteuer wird vom BAZG separat veranlagt und ist als Vorsteuer abziehbar (Art. 28 Abs. 1 Bst. c MWSTG). Die Ware selbst wird ohne MWST erfasst (MWST-KEINE), die Veranlagungsverfügung als eigene Kreditorenrechnung mit `amount: 0` und `tax_amount` in Höhe der veranlagten Steuer — Steuercode VST-81-MAT für Handelsware und Material, VST-81-INV für Investitionen. Nur so erscheint sie in Ziffer 400 bzw. 405; direkt auf 1170/1171 gebucht fehlt sie auf der Abrechnung.",
   ],
 };

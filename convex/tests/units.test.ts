@@ -697,6 +697,78 @@ describe("query parameters", () => {
   });
 });
 
+describe("body fields", () => {
+  it("declares every field the implementation accepts", () => {
+    // The same guarantee the query-parameter test gives, for the other half of
+    // a request. `/v1/discover` is the only documentation this API has, and an
+    // accepted-but-undocumented field is one a caller can only find by sending
+    // something wrong and reading the `accepted` list out of the rejection —
+    // which is how every body on this table was discovered the first time.
+    const byFn = bodyFieldsAcceptedByFunction();
+    const implOf = opImplementations();
+    for (const route of ROUTES) {
+      const accepted = byFn[implOf[route.op] ?? route.op];
+      if (!accepted) continue;
+      const declared = Object.keys(route.body ?? {});
+      for (const f of accepted) {
+        expect(declared, `${route.method} ${route.path} accepts \`${f}\` but does not document it`).toContain(f);
+      }
+    }
+  });
+
+  it("documents nothing the implementation would reject", () => {
+    const byFn = bodyFieldsAcceptedByFunction();
+    const implOf = opImplementations();
+    for (const route of ROUTES) {
+      const accepted = byFn[implOf[route.op] ?? route.op];
+      if (!accepted) continue;
+      for (const f of Object.keys(route.body ?? {})) {
+        expect(accepted, `${route.method} ${route.path} documents \`${f}\` but rejects it`).toContain(f);
+      }
+    }
+  });
+});
+
+/** Every field name an op passes to `rejectUnknown(body, …)`, by function name,
+ *  straight from the source — including the shared `const X_FIELDS` lists and
+ *  the `.filter(…)` an update endpoint uses to drop its immutable key. */
+function bodyFieldsAcceptedByFunction(): Record<string, string[]> {
+  const dir = new URL("../ops/", import.meta.url);
+  const out: Record<string, string[]> = {};
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".ts"))) {
+    const src = readFileSync(new URL(file, dir), "utf8");
+
+    // `const NAME = ["a", "b"] as const;` — the shared field lists.
+    const lists: Record<string, string[]> = {};
+    for (const m of src.matchAll(/const (\w+_FIELDS) = \[([^\]]*)\] as const/g)) {
+      lists[m[1]] = [...m[2].matchAll(/"([^"]+)"/g)].map((q) => q[1]);
+    }
+
+    const parts = src.split(/\nexport async function (\w+)/);
+    for (let i = 1; i < parts.length; i += 2) {
+      const [name, body] = [parts[i], parts[i + 1]];
+      const call = body.match(/rejectUnknown\(body,([\s\S]*?)\);/);
+      if (!call) continue;
+      // Drop the trailing label argument: everything after the last comma.
+      const arg = call[1].slice(0, call[1].lastIndexOf(",")).trim();
+      let fields: string[] | undefined;
+      if (arg.startsWith("[")) {
+        fields = [...arg.matchAll(/"([^"]+)"/g)].map((q) => q[1]);
+      } else {
+        const listName = arg.match(/^(\w+_FIELDS)/)?.[1];
+        fields = listName ? lists[listName] : undefined;
+        // `X_FIELDS.filter((f) => f !== "code" && f !== "values")`
+        if (fields) {
+          const dropped = [...arg.matchAll(/!==\s*"([^"]+)"/g)].map((q) => q[1]);
+          fields = fields.filter((f) => !dropped.includes(f));
+        }
+      }
+      if (fields?.length) out[name] = fields;
+    }
+  }
+  return out;
+}
+
 /** op name → the name of the function that actually implements it, following
  *  the one-line lambdas the registry uses to share an implementation. */
 function opImplementations(): Record<string, string> {

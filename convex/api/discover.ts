@@ -48,7 +48,16 @@ export async function discover(_ctx: ReadCtx, _input: OpInput) {
       amounts:
         "Integers in the currency's minor units, always. 1 234.56 USD is 123456; 10.00 CHF is 1000. " +
         "Never send decimals — a float amount is rejected rather than rounded.",
-      tax_rates: "Basis points. 8.1% is 810, 0% is 0.",
+      tax_rates:
+        "Parts per million. 8.1% is 81000, 8.625% is 86250, 0% is 0. Basis points are still accepted " +
+        "as `rate_bp` for the rates they can express, but US combined sales tax carries three decimals " +
+        "and they cannot hold it.",
+      tax_only_lines:
+        "A line with `amount: 0` and an explicit `tax_amount` books tax with no net behind it — the " +
+        "shape a customs import-VAT assessment takes, where the goods are already on the books from " +
+        "the supplier invoice and the authority is charging the tax separately. The tax code decides " +
+        "which box of the return it lands in, so the amount reaches the return instead of only the " +
+        "balance sheet.",
       fx_rates: "Integers scaled by 100000000. A rate of 0.9312 is 93120000.",
       dates: "Calendar dates as YYYY-MM-DD. Not timestamps, not locale formats.",
       periods:

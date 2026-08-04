@@ -129,6 +129,7 @@ export function journalLineOut(l: Doc<"journalLines">) {
     tax_code: l.taxCode,
     taxable_base: l.taxableBase,
     tax_direction: l.taxDirection,
+    party: l.partyPublicId ? { id: l.partyPublicId, name: l.partyName } : undefined,
     dimensions: l.dimensions,
   };
 }
@@ -188,6 +189,7 @@ export function invoiceOut(i: Doc<"invoices">) {
     total_formatted: formatMinor(i.total, i.currency),
     amount_paid: i.amountPaid,
     amount_credited: i.amountCredited,
+    amount_written_off: i.amountWrittenOff ?? 0,
     amount_due: i.amountDue,
     status: i.status,
     memo: i.memo,
@@ -216,6 +218,7 @@ export function billOut(b: Doc<"bills">) {
     total_formatted: formatMinor(b.total, b.currency),
     amount_paid: b.amountPaid,
     amount_credited: b.amountCredited,
+    amount_written_off: b.amountWrittenOff ?? 0,
     amount_due: b.amountDue,
     status: b.status,
     memo: b.memo,

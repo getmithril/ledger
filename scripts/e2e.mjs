@@ -522,12 +522,119 @@ await expectOk(
   { bill: capexBill?.id },
 );
 
+// A movement booked outside the feed still shows up on the statement. Payroll
+// run as a manual journal is the ordinary case, and there was no way to clear
+// the line it produced: `match` wanted a document and `categorize` would have
+// posted the wages a second time. The line stayed unclassified for ever, and
+// `close` counts an unclassified line as unfinished work — so a correctly
+// booked month could not be closed.
+const payrollJe = await expectOk("book payroll as a manual journal", "POST", `/v1/entities/${US}/journal-entries`, {
+  date: "2025-03-28",
+  memo: "March payroll",
+  lines: [
+    { account: "6450", debit: 400_000, description: "Gross wages" },
+    { account: "2300", credit: 100_000, description: "Withheld" },
+    { account: "1010", credit: 300_000, description: "Net pay" },
+  ],
+});
+await expectOk("import the statement line it produced", "POST", `/v1/entities/${US}/bank-transactions`, {
+  bank_account: bank?.id,
+  transactions: [{ date: "2025-03-28", amount: -300_000, description: "GUSTO PAYROLL", external_id: "us-btx-payroll" }],
+});
+const payrollLine = ((await expectOk("find it", "GET", `/v1/entities/${US}/bank-transactions?status=unmatched`))?.data ?? [])
+  .find((t) => t.external_id === "us-btx-payroll");
+const linked = await expectOk(
+  "match it to the entry that already booked it", "POST",
+  `/v1/entities/${US}/bank-transactions/${payrollLine?.id}/match`, { journal_entry: payrollJe?.id },
+);
+eq("the line is classified", linked?.status, "matched");
+eq("against the entry", linked?.matched?.type, "journal_entry");
+eq("and nothing was posted a second time", linked?.posted, null);
+
+// Undoing the link must not reverse an entry this line did not create: the
+// payroll journal belongs to whoever posted it.
+const unlinked = await expectOk(
+  "undo the link", "POST",
+  `/v1/entities/${US}/bank-transactions/${payrollLine?.id}/unmatch`, { reason: "checking it unwinds" },
+);
+eq("the line is unclassified again", unlinked?.status, "unmatched");
+eq("and the entry was left alone, not reversed", unlinked?.reversal_journal_entry, null);
+const payrollStill = await expectOk("the payroll entry is untouched", "GET", `/v1/entities/${US}/journal-entries/${payrollJe?.id}`);
+eq("still posted", payrollStill?.status, "posted");
+
+await expectError(
+  "an entry that does not move this account by the line is refused",
+  "invalid_field", "POST",
+  `/v1/entities/${US}/bank-transactions/${payrollLine?.id}/match`, { journal_entry: inv2?.journal_entry?.id },
+);
+await expectOk(
+  "link it again", "POST",
+  `/v1/entities/${US}/bank-transactions/${payrollLine?.id}/match`, { journal_entry: payrollJe?.id },
+);
+
 const recon = await expectOk("reconcile the account", "POST", `/v1/entities/${US}/reconciliations`, {
   bank_account: bank?.id,
   statement_date: "2025-03-31",
-  statement_balance: 1_286_250 + 543_125 - 12_500 - 300_000,
+  statement_balance: 1_286_250 + 543_125 - 12_500 - 300_000 - 300_000,
 });
 eq("bank reconciles exactly", recon?.status, "balanced");
+eq("with nothing left unclassified", recon?.unmatched_transactions, 0);
+
+section("US entity — a debt that will not be collected");
+
+// Not a credit note and not a void. The sale happened and the sales tax on it
+// was declared, so revenue and an already-filed return must not move; the
+// invoice was genuinely raised, so it must not disappear either. Doing this as
+// a manual journal — the only way before — posts the right trial balance and
+// leaves the invoice open, so the control account and the ageing report
+// disagree by the written-off amount, permanently and with no warning.
+const doomed = await expectOk("invoice a customer who then fails", "POST", `/v1/entities/${US}/invoices`, {
+  customer: "Permian Fabricators LLC",
+  create_party_if_missing: true,
+  issue_date: "2025-02-10",
+  due_date: "2025-03-12",
+  lines: [{ account: "4100", amount: 1_184_000, tax_code: "NON-TAXABLE" }],
+});
+await expectOk("they pay part of it", "POST", `/v1/entities/${US}/payments`, {
+  direction: "received",
+  date: "2025-03-14",
+  amount: 700_000,
+  account: "1010",
+  party: "Permian Fabricators LLC",
+  allocations: [{ invoice: doomed?.id, amount: 700_000 }],
+});
+
+const writtenOff = await expectOk(
+  "write off the rest", "POST", `/v1/entities/${US}/invoices/${doomed?.id}/write-off`,
+  { date: "2025-03-31", reason: "Chapter 7; counsel advises no recovery" },
+);
+assertLedger("bad debt expensed, receivable relieved", writtenOff?.journal_entry, {
+  6700: 484_000,
+  1200: -484_000,
+});
+eq("the invoice is closed", writtenOff?.amount_due, 0);
+eq("as written off, not as paid", writtenOff?.status, "written_off");
+eq("the money that did arrive is still stated separately", writtenOff?.amount_paid, 700_000);
+eq("and so is the money that did not", writtenOff?.amount_written_off, 484_000);
+check(
+  "the write-off names the customer, so it lands in their ledger",
+  (writtenOff?.journal_entry?.lines ?? []).every((l) => l.party?.name === "Permian Fabricators LLC"),
+);
+
+const aging = await expectOk("AR ageing", "GET", `/v1/entities/${US}/reports/ar-aging?as_of=2025-03-31`);
+check(
+  "the ageing no longer carries them",
+  !(aging?.parties ?? []).some((p) => p.name === "Permian Fabricators LLC"),
+);
+const tbForAr = await expectOk("trial balance", "GET", `/v1/entities/${US}/reports/trial-balance?as_of=2025-03-31`);
+const arControl = (tbForAr?.rows ?? []).find((r) => r.account_code === "1200")?.balance ?? 0;
+const agedTotal = (aging?.parties ?? []).reduce((a, p) => a + p.total, 0);
+eq("and the control account agrees with it to the cent", arControl, agedTotal);
+
+await expectError(
+  "there is nothing left to write off twice",
+  "conflict", "POST", `/v1/entities/${US}/invoices/${doomed?.id}/write-off`, {},
+);
 
 section("US entity — reports and sales tax return");
 
@@ -536,7 +643,9 @@ eq("trial balance balances", tb?.totals?.balanced, true);
 
 const pnl = await expectOk("profit & loss for Q1", "GET", `/v1/entities/${US}/reports/income-statement?period=2025-Q1`);
 const revenueSection = pnl?.sections?.find((s) => s.key === "revenue");
-eq("revenue for the quarter", revenueSection?.total, 1_700_000);
+// The written-off invoice earned its revenue: a bad debt is an expense, not a
+// reversal of the sale, so the quarter still carries all 11 840.00 of it.
+eq("revenue for the quarter", revenueSection?.total, 1_700_000 + 1_184_000);
 
 const bs = await expectOk("balance sheet", "GET", `/v1/entities/${US}/reports/balance-sheet?as_of=2025-03-31`);
 eq("balance sheet balances", bs?.check?.balanced, true);
@@ -615,8 +724,10 @@ eq("and it is dated as asked, not today", aged?.as_of, "2025-03-31");
 
 const usReturn = await expectOk("sales tax return for Q1", "GET", `/v1/entities/${US}/tax/returns/2025-Q1`);
 const usBox = Object.fromEntries((usReturn?.boxes ?? []).map((b) => [b.code, b.amount]));
-eq("gross sales", usBox.gross_sales, 1_700_000);
-eq("exempt sales excluded from taxable", usBox.nontaxable_sales, 200_000);
+eq("gross sales", usBox.gross_sales, 1_700_000 + 1_184_000);
+// Writing the balance off does not un-declare the sale, so the return is
+// unchanged by it — which is exactly why this is not a credit note.
+eq("exempt sales excluded from taxable", usBox.nontaxable_sales, 200_000 + 1_184_000);
 eq("taxable sales", usBox.taxable_sales, 1_500_000);
 eq("tax collected = 8.625% of taxable", usBox.tax_collected, 129_375);
 eq("net due matches tax collected", usReturn?.net_payable, 129_375);
@@ -783,6 +894,48 @@ assertLedger("cash out, payable gone, nothing else", rcPaid?.journal_entry, {
   1020: -100_000,
   2000: 100_000,
 });
+
+section("Swiss entity — reverse charge and import VAT off the bank feed");
+
+// The same tax code, the other way in. `categorize` derived its own tax
+// postings and had no reverse-charge branch, so a card payment for the same
+// foreign service produced only the input leg: box 382 read zero, the expense
+// was booked net of a tax the vendor never charged, and the return was wrong in
+// two places at once. Both paths run through `buildPostings` now, so there is
+// one implementation of the rule and this asserts they agree.
+await expectOk("import a card payment for a foreign service", "POST", `/v1/entities/${CH}/bank-transactions`, {
+  bank_account: chBank?.id,
+  transactions: [{ date: "2025-03-20", amount: -100_000, description: "FOREIGN SAAS LTD CARD", external_id: "ch-btx-rc2" }],
+});
+const rcCard = ((await expectOk("find it", "GET", `/v1/entities/${CH}/bank-transactions?status=unmatched`))?.data ?? [])
+  .find((t) => t.external_id === "ch-btx-rc2");
+const rcCat = await expectOk(
+  "categorize it with the reverse-charge code", "POST",
+  `/v1/entities/${CH}/bank-transactions/${rcCard?.id}/categorize`,
+  { account: "6570", tax_code: "MWST-BEZUG" },
+);
+assertLedger("categorizing produces the same entry the bill did", rcCat?.journal_entry, {
+  6570: 100_000,
+  2200: -8_100,
+  1170: 8_100,
+  1020: -100_000,
+});
+
+// A customs assessment is tax with no net behind it: the goods are already
+// capitalised from the supplier's invoice. Booked straight to 1170 it never
+// reaches the return, which is how a quarter came out CHF 1 401.10 short.
+const importVat = await expectOk("a customs import-VAT assessment", "POST", `/v1/entities/${CH}/bills`, {
+  vendor: "Bundesamt für Zoll und Grenzsicherheit",
+  create_party_if_missing: true,
+  issue_date: "2025-03-25",
+  lines: [{ account: "1200", amount: 0, tax_amount: 40_500, tax_code: "VST-81-MAT", description: "Einfuhrsteuer" }],
+});
+assertLedger("tax with no net: input tax debited, the authority credited", importVat?.journal_entry, {
+  1170: 40_500,
+  2000: -40_500,
+});
+eq("the document is the tax and nothing else", importVat?.subtotal, 0);
+eq("and it is what is owed", importVat?.amount_due, 40_500);
 
 section("Swiss entity — multi-currency");
 
@@ -1001,18 +1154,32 @@ eq("220 exempt exports", box["220"], 400_000 + 95_500 + 95_500);
 eq("299 taxable turnover", box["299"], 1_000_000 + 100_000 - 200_000);
 eq("301 normal-rate turnover", box["301"], 1_000_000 + 100_000 - 200_000);
 eq("302 normal-rate tax", box["302"], 81_000 + 8_100 - 16_200);
-eq("382 reverse-charge tax", box["382"], 8_100);
-eq("399 total tax due", box["399"], 81_000 + 8_100 - 16_200 + 8_100);
-eq("400 input tax on materials and services", box["400"], 16_200 + 8_100);
+// Two reverse charges: one billed, one categorized off the bank feed. They have
+// to contribute identically, and the second one is the regression — it used to
+// add nothing to 382 at all.
+const reverseChargeTax = 8_100 + 8_100;
+// Materials input tax: the credit note, both reverse-charge reclaims, and the
+// customs import assessment, which reaches the return only because it carries a
+// tax code rather than being posted straight to 1170.
+const inputTaxMaterials = 16_200 + reverseChargeTax + 40_500;
+eq("382 reverse-charge tax", box["382"], reverseChargeTax);
+eq("399 total tax due", box["399"], 81_000 + 8_100 - 16_200 + reverseChargeTax);
+eq("400 input tax on materials and services", box["400"], inputTaxMaterials);
 eq("405 input tax on investments", box["405"], 40_500);
-eq("479 total input tax", box["479"], 16_200 + 8_100 + 40_500);
-// Output tax exceeds input tax this quarter, so the ESTV is owed (Ziffer 500).
-check("net position lands in the payable box", (chReturn?.boxes ?? []).some((b) => b.code === "500"));
+eq("479 total input tax", box["479"], inputTaxMaterials + 40_500);
+// Input tax now exceeds output tax, so the quarter is a refund (Ziffer 500 is
+// still the net box; it goes negative).
 eq(
   "net payable",
   chReturn?.net_payable,
-  81_000 + 8_100 - 16_200 + 8_100 - (16_200 + 8_100 + 40_500),
+  81_000 + 8_100 - 16_200 + reverseChargeTax - (inputTaxMaterials + 40_500),
 );
+// The ESTV form has two net boxes, not one signed box, and which one appears is
+// the answer to "do we pay or do we reclaim?" — the quarter tipped to a refund
+// when the import assessment stopped being lost, so it must be 510, not 500.
+const netBox = (chReturn?.boxes ?? []).find((b) => b.code === "500" || b.code === "510");
+eq("a refund quarter files under Ziffer 510, not 500", netBox?.code, "510");
+eq("and states it positive, the way the form does", netBox?.amount, -(chReturn?.net_payable ?? 0));
 
 const chTb = await expectOk("Swiss trial balance", "GET", `/v1/entities/${CH}/reports/trial-balance?as_of=2025-03-31`);
 eq("Swiss ledger balances", chTb?.totals?.balanced, true);
@@ -1374,6 +1541,22 @@ await expectError("reserving __unallocated", "invalid_field", "POST", `/v1/entit
   code: "__unallocated",
   name: "Nope",
 });
+
+// Coverage is measured over the year the books are in, not the year the clock
+// is in. These books are 2025 and the wall clock is not, so defaulting to
+// "this year" reported every axis at zero tagged lines out of zero — which
+// reads as "nobody tagged anything", the exact failure this number exists to
+// surface, and there was nothing in the response to tell the two apart.
+const axes = await expectOk("dimensions with no period", "GET", `/v1/entities/${US}/dimensions`);
+eq("the window is the year with the postings", axes?.coverage_period?.label, "2025");
+check("and it says it chose that itself", axes?.coverage_period?.defaulted === true);
+const ccCoverage = (axes?.data ?? []).find((a) => a.key === "cost_center")?.coverage;
+check("so coverage is measured against real lines", (ccCoverage?.total_pnl_lines ?? 0) > 0, ccCoverage);
+check("and a real percentage comes back", typeof ccCoverage?.percent_of_movement === "number", ccCoverage);
+
+const axesExplicit = await expectOk("an explicit period is honoured as given", "GET", `/v1/entities/${US}/dimensions?period=2026`);
+eq("even when it is empty", axesExplicit?.coverage_period?.label, "2026");
+check("and says the caller chose it", axesExplicit?.coverage_period?.defaulted === false);
 
 // --------------------------------------------------------------- documents
 

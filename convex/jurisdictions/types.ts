@@ -50,6 +50,7 @@ export type AccountRole =
   | "tax_settlement"
   | "payroll_liabilities"
   | "accrued_liabilities"
+  | "deferred_revenue"
   | "income_tax_payable"
   | "share_capital"
   | "retained_earnings"

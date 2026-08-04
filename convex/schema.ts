@@ -240,6 +240,10 @@ export default defineSchema({
     taxableBase: v.optional(v.number()),
     taxDirection: v.optional(v.union(v.literal("output"), v.literal("input"))),
     partyId: v.optional(v.id("parties")),
+    /** Denormalised so a line can name its party without an internal id
+     *  crossing the wire, and so the subledger reads without a join. */
+    partyPublicId: v.optional(v.string()),
+    partyName: v.optional(v.string()),
     dimensions: v.optional(v.record(v.string(), v.string())),
     // Denormalized from the entry so report scans never need a second read.
     date: v.string(),
@@ -301,12 +305,16 @@ export default defineSchema({
     total: v.number(),
     amountPaid: v.number(),
     amountCredited: v.number(),
+    /** Given up on rather than collected. Kept apart from `amountPaid` so the
+     *  document does not claim money that never arrived. */
+    amountWrittenOff: v.optional(v.number()),
     amountDue: v.number(),
     status: v.union(
       v.literal("draft"),
       v.literal("open"),
       v.literal("partially_paid"),
       v.literal("paid"),
+      v.literal("written_off"),
       v.literal("void"),
     ),
     memo: v.optional(v.string()),
@@ -344,12 +352,16 @@ export default defineSchema({
     total: v.number(),
     amountPaid: v.number(),
     amountCredited: v.number(),
+    /** Given up on rather than collected. Kept apart from `amountPaid` so the
+     *  document does not claim money that never arrived. */
+    amountWrittenOff: v.optional(v.number()),
     amountDue: v.number(),
     status: v.union(
       v.literal("draft"),
       v.literal("open"),
       v.literal("partially_paid"),
       v.literal("paid"),
+      v.literal("written_off"),
       v.literal("void"),
     ),
     memo: v.optional(v.string()),

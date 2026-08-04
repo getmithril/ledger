@@ -732,12 +732,18 @@ function outstandingBase(docs: Doc<"invoices">[] | Doc<"bills">[], functionalCur
     );
 }
 
+/** The date of the most recent posted line, or undefined on empty books. */
+export function latestPostingDate(lines: Array<{ date: string }>): string | undefined {
+  let latest: string | undefined;
+  for (const l of lines) if (latest === undefined || l.date > latest) latest = l.date;
+  return latest;
+}
+
 /** The one call a session makes first: where do the books stand? */
 export async function overview(ctx: ReadCtx, input: OpInput) {
   requireScope(ctx, "read");
   const entity = await loadEntity(ctx, input.params.entityId);
   const pack = getJurisdiction(entity.jurisdiction);
-  const thisMonth = resolveRange("this_month", { today: ctx.today });
 
   const accounts = await accountsById(ctx, entity._id);
   const cashIds = new Set(
@@ -778,7 +784,12 @@ export async function overview(ctx: ReadCtx, input: OpInput) {
     .filter((l) => suspenseIds.has(l.accountId))
     .reduce((a, l) => a + Math.abs(l.baseAmount), 0);
 
-  const monthLines = allLines.filter((l) => l.date >= thisMonth.from && l.date <= thisMonth.to);
+  // The month the books are actually in, not the month the clock is in. A firm
+  // writing up last year gets a period of zeros from the calendar, on the one
+  // call the API tells them to make first, and nothing says why.
+  const latest = latestPostingDate(allLines) ?? ctx.today;
+  const month = resolveRange(latest.slice(0, 7), { today: ctx.today });
+  const monthLines = allLines.filter((l) => l.date >= month.from && l.date <= month.to);
   const revenue = -monthLines
     .filter((l) => accounts.get(l.accountId)?.type === "income")
     .reduce((a, l) => a + l.baseAmount, 0);
@@ -809,8 +820,9 @@ export async function overview(ctx: ReadCtx, input: OpInput) {
     // be translated at its own rate before being added to anything.
     accounts_receivable: outstandingBase(invoices, entity.functionalCurrency),
     accounts_payable: outstandingBase(bills, entity.functionalCurrency),
-    this_month: {
-      period: thisMonth.label,
+    latest_month: {
+      period: month.label,
+      is_current_month: month.to >= ctx.today,
       revenue,
       expenses,
       net: revenue - expenses,

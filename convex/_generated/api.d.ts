@@ -30,6 +30,7 @@ import type * as model_paginate from "../model/paginate.js";
 import type * as model_posting from "../model/posting.js";
 import type * as model_resolve from "../model/resolve.js";
 import type * as model_serialize from "../model/serialize.js";
+import type * as model_units from "../model/units.js";
 import type * as ops_accounts from "../ops/accounts.js";
 import type * as ops_bank from "../ops/bank.js";
 import type * as ops_creditNotes from "../ops/creditNotes.js";
@@ -75,6 +76,7 @@ declare const fullApi: ApiFromModules<{
   "model/posting": typeof model_posting;
   "model/resolve": typeof model_resolve;
   "model/serialize": typeof model_serialize;
+  "model/units": typeof model_units;
   "ops/accounts": typeof ops_accounts;
   "ops/bank": typeof ops_bank;
   "ops/creditNotes": typeof ops_creditNotes;

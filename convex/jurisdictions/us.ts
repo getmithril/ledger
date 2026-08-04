@@ -37,6 +37,9 @@ const accounts: AccountTemplate[] = [
   { code: "2200", name: "Sales Tax Payable", type: "liability", subtype: "tax_liability", role: "tax_output", systemLocked: true, description: "Sales tax collected from customers and owed to state and local authorities." },
   { code: "2300", name: "Payroll Liabilities", type: "liability", subtype: "payroll_liability", role: "payroll_liabilities" },
   { code: "2400", name: "Accrued Liabilities", type: "liability", subtype: "other_current_liability", role: "accrued_liabilities" },
+  // Anyone who bills a term up front — SaaS, retainers, maintenance, tuition —
+  // needs this on day one, and its absence sent the cash to revenue.
+  { code: "2450", name: "Deferred Revenue", type: "liability", subtype: "other_current_liability", role: "deferred_revenue" },
   { code: "2500", name: "Income Tax Payable", type: "liability", subtype: "tax_liability", role: "income_tax_payable" },
   { code: "2700", name: "Loans Payable", type: "liability", subtype: "long_term_liability" },
 

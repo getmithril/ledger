@@ -6,8 +6,10 @@ invoices, bills, payments, credit notes, expenses, bank reconciliation,
 financial statements, tax returns — with the conventions chosen for a caller
 that reads the error message instead of the docs site.
 
-Runs on [Convex](https://convex.dev). Apache-2.0 — run it yourself, or use the
-hosted deployment in the EU (`eu-west-1`, Ireland).
+Runs on [Convex](https://convex.dev). Apache-2.0 — run it yourself, in whatever
+region you pick. The deployment we operate runs in the EU (`eu-west-1`,
+Ireland) and is not open to the public yet; until it is, "run it yourself"
+below is the only way in, and it takes about a minute.
 
 [![CI](https://github.com/getmithril/ledger/actions/workflows/ci.yml/badge.svg)](https://github.com/getmithril/ledger/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
@@ -112,6 +114,15 @@ integer. `rate_bp` is still accepted for the rates it can express.
 **Every write shows its accounting effect.** Creating an invoice returns the
 journal entry it posted, so there is no second call to find out what happened.
 
+**Tax with nothing behind it is still tax.** A line with `amount: 0` and an
+explicit `tax_amount` books tax with no net — which is exactly what a customs
+import-VAT assessment is, since the goods are already on the books from the
+supplier's invoice and the authority is charging the tax separately. It matters
+that this goes through a tax code rather than straight to the input-tax
+account: only the coded line reaches the return. Booking Alpenwerk's CHF
+1 401.10 assessment to 1170 by hand left the balance sheet right and the
+quarter's MWST-Abrechnung understated by the same amount.
+
 **A foreign document settles at its own rate, and the difference is real.**
 Matching a bank line to a document in another currency with no `amount` settles
 that document in full: the cash leg is what the bank actually moved, the
@@ -126,6 +137,26 @@ currency they are counted in — the document's, the entity's functional one, or
 the settling instrument's — so mixing them is a compile error rather than a
 wrong number. Every currency defect this engine has had was one of those three
 being used where another belonged.
+
+**A bank line can say "already booked".** `match` settles a document and
+`categorize` posts a new entry; both assume the movement is not in the ledger
+yet. Payroll run as a manual journal, an expense recorded with `paid_from`, an
+opening balance — those already moved the bank account, so
+`match {"journal_entry": "je_…"}` posts nothing and records that the line and
+the entry are the same event. It refuses unless the entry moves that account by
+exactly the line, which is what stops it being a way to wave lines through.
+Without it a correctly booked month could not be closed, because
+`POST /periods/{key}/close` counts an unclassified line as unfinished work.
+
+**A debt given up on is neither a credit note nor a void.**
+`POST /invoices/{id}/write-off` debits bad debt, relieves the receivable and
+closes the invoice in the ageing report. Crediting it would reverse revenue
+that belongs in the period and reopen a filed return; voiding it would erase an
+invoice that was genuinely raised. Doing it as a manual journal — the only
+option before — posts the right trial balance and leaves the invoice open, so
+the control account and the ageing disagree by the written-off amount for ever.
+The document says `written_off`, not `paid`, and `amount_written_off` is
+separate from `amount_paid`, because the money never arrived.
 
 **Nothing is deleted, and nothing is one-way.** Voiding posts a reversing entry
 and leaves the original in place, with an audit row naming the key that did it.
@@ -247,21 +278,36 @@ seam for a tool that does this later; nothing in the ledger fills it.
 
 ## Testing
 
-`npm test` — 62 unit tests over the arithmetic and the jurisdiction packs, and
+`npm test` — 68 unit tests over the arithmetic and the jurisdiction packs, and
 no deployment needed: rounding conventions, tax extraction round-trips, period
 parsing across year boundaries, UID check digits, MWST box layout, dimension
 filter semantics, cross-currency settlement, route matching, a check that the
 route table and the op registry cannot drift apart, another that no query
-parameter an endpoint reads is missing from the route table, and one that every
-account subtype has a line of the income statement to appear on.
+parameter an endpoint reads is missing from the route table, a third that no
+body field an endpoint accepts is missing from it either — and none documented
+that it would reject — and one that every account subtype has a line of the
+income statement to appear on.
 
-`npm run e2e` — 326 assertions against a live deployment, running a complete US
+Those drift tests are the reason `/v1/discover` can be the only documentation.
+Half the write endpoints once published no body at all, so the only way to
+learn what `POST /bank-accounts` took was to send something wrong and read the
+`accepted` list back out of the rejection. A test that reads the source is
+cheaper than the discipline it replaces.
+
+`npm run e2e` — 441 assertions against a live deployment, running a complete US
 cycle and a complete Swiss cycle. It asserts on **the journal entries produced**,
 not on the documents that produced them: that a Swiss bill debits recoverable
 input tax to 1170 while the equivalent US bill capitalizes it into cost of
 goods sold is checked line by line, as is the fact that both trial balances
 still net to zero afterwards. It also uploads a real PDF and compares the bytes
 that come back, and checks that a dimensional P&L sums to the plain one.
+
+Several of those assertions exist because onboarding five test clients found
+what they were missing: that a reverse-charge code booked off the bank feed
+produces the identical entry to the same code on a bill, that a customs import
+assessment reaches box 400 rather than only the balance sheet, that writing off
+a bad debt leaves the AR control account and the ageing report agreeing to the
+cent, and that a month whose payroll was booked by hand can still be closed.
 
 ## Layout
 
