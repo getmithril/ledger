@@ -1,5 +1,11 @@
 # Ledger
 
+[![Watch the video](docs/media/mithril-video-poster.jpg)](https://5ty7euqoni.ufs.sh/f/sASPXfIHzDIbJDi1pIGrlBzgO3cSNAYnKTj7de1fUpvxk5ao)
+
+**[Watch the video](https://5ty7euqoni.ufs.sh/f/sASPXfIHzDIbJDi1pIGrlBzgO3cSNAYnKTj7de1fUpvxk5ao)** —
+27 seconds, with sound. It is about the paperwork rather than the API, and
+nothing in it is required reading before the rest of this page.
+
 Double-entry bookkeeping as an API, built to be driven by an agent rather than
 clicked through by a person. QuickBooks' surface area — chart of accounts,
 invoices, bills, payments, credit notes, expenses, bank reconciliation,
