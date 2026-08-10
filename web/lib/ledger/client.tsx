@@ -364,10 +364,23 @@ export function useLedger<T>(path: string | null): LedgerResult<T> {
     };
   }, [key, path, transport, nonce]);
 
+  /**
+   * Fetch it again, WITHOUT throwing away what is on screen.
+   *
+   * This used to delete the cache entry first, which quietly defeated the
+   * stale-while-revalidate above: the re-run then found a miss, blanked the
+   * data and showed the skeleton, so every refresh flashed the empty state for
+   * as long as the request took. On a session page — reloaded when a run ends
+   * and again on every follow-up — that read as the screen resetting itself
+   * several times a minute.
+   *
+   * Bumping the nonce re-runs the effect, which fetches unconditionally. The
+   * cached value stays visible until the new one replaces it, which is what the
+   * skeleton was always meant to be an alternative to rather than a stage of.
+   */
   const reload = useCallback(() => {
-    if (key) CACHE.delete(key);
     setNonce((n) => n + 1);
-  }, [key]);
+  }, []);
 
   // Woken by `useLedgerInvalidate` when somebody else's write moved this path.
   useEffect(() => {
@@ -393,7 +406,16 @@ export function useLedgerInvalidate(): (path: string) => void {
     (path: string) => {
       if (!organization) return;
       const key = `${organization.id}${path}`;
-      CACHE.delete(key);
+      // NOT deleted, only re-fetched. Dropping the entry made every reader of
+      // this path blank itself and show a skeleton until the new response
+      // landed — see `reload` above for why that is the wrong trade. A stale
+      // figure for 200ms is a smaller lie than an empty screen, and it is the
+      // one this cache was built to tell.
+      //
+      // A path nobody is reading keeps its stale value rather than being
+      // dropped; the next mount shows it and refreshes behind it, which is the
+      // same bargain one screen further on.
+      //
       // A copy, because a woken reader that unmounts would otherwise mutate
       // the set we are walking.
       for (const wake of [...(READERS.get(key) ?? [])]) wake();
