@@ -406,6 +406,13 @@ export const watch = query({
       return null;
     }
 
+    const recorded = (session.transcript ?? []).map((t) => ({
+      role: t.role,
+      text: t.text,
+      isError: t.isError,
+      at: t.at,
+    }));
+
     // Before the component has been told about it there is nothing to mirror,
     // and the recorded turns are all there is.
     const live = session.brainComponentId
@@ -413,12 +420,23 @@ export const watch = query({
       : [];
     const turns = live.length
       ? live.map((t) => ({ role: t.role, text: t.text, isError: t.isError, at: t.at }))
-      : (session.transcript ?? []).map((t) => ({
-          role: t.role,
-          text: t.text,
-          isError: t.isError,
-          at: t.at,
-        }));
+      : recorded;
+
+    // THE MIRROR RUNS BEHIND THE RECORD, by a poll at least: a follow-up is
+    // written to `transcript` the moment it is asked (`ops/sessions.ts`), and it
+    // does not appear in the component's messages until it has been delivered
+    // AND the sync has read the conversation back. Reporting the mirror alone in
+    // that window says the question was never asked — which on the session page
+    // read as the message appearing on the write, vanishing when this
+    // subscription answered, and coming back a second later.
+    //
+    // So the questions the mirror has not caught up to are put back on the end.
+    // They are always trailing user turns — the record only ever grows by the
+    // question being asked — so counting them is enough to find them, and
+    // nothing here is shown that Ledger has not already written down.
+    const asked = (list: typeof recorded) => list.filter((t) => t.role === "user").length;
+    const behind = asked(recorded) - asked(turns);
+    if (behind > 0) turns.push(...recorded.filter((t) => t.role === "user").slice(-behind));
 
     return {
       status: session.status,

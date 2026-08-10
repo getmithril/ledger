@@ -120,6 +120,69 @@ export type Party = {
 
 export type PartyRef = { id: string; name: string };
 
+/**
+ * A reporting axis — cost centre, project, department.
+ *
+ * `key` is the field a journal line carries and the one `?dimension=key:code`
+ * names, which is why the API refuses to change it after creation. `name` is
+ * free text and may be renamed at will: it is what a person reads.
+ *
+ * `values` and `value_count` come back on `GET /dimensions` and count only the
+ * ACTIVE values; the per-axis listing is where an archived one can be seen.
+ */
+export type DimensionAxis = {
+  id: string;
+  object: "dimension_axis";
+  key: string;
+  name: string;
+  description?: string;
+  /** Whether a line may invent a value instead of using a registered one. Off
+   *  by default, which is what stops a typo becoming a fourth cost centre. */
+  allow_ad_hoc_values: boolean;
+  is_active: boolean;
+  value_count?: number;
+  values?: DimensionValue[];
+  /** Only on `GET /dimensions` — how much of the P&L actually carries this
+   *  axis. An axis nobody tags is worse than no axis. */
+  coverage?: {
+    tagged_lines: number;
+    total_pnl_lines: number;
+    /** Null when nothing moved in the window, which is NOT the same as 0%. */
+    percent_of_movement: number | null;
+  };
+};
+
+export type DimensionValue = {
+  id: string;
+  object: "dimension_value";
+  axis: string;
+  code: string;
+  name: string;
+  description?: string;
+  /** Who answers for this cost centre or project. */
+  owner?: string;
+  parent_code?: string;
+  is_active: boolean;
+  external_id?: string;
+};
+
+export type DimensionList = {
+  object: "list";
+  /** The window coverage was measured over. `defaulted` says the caller did not
+   *  choose it — Ledger picks the latest year with postings, so a firm writing
+   *  up last year is not told everything is untagged. */
+  coverage_period: { from: Day; to: Day; label: string; defaulted: boolean; source: string };
+  data: DimensionAxis[];
+  hint?: string;
+};
+
+/** `GET /dimensions/{axis}/values` — the axis, and its values in full. */
+export type DimensionValueList = {
+  object: "list";
+  axis: DimensionAxis;
+  data: DimensionValue[];
+};
+
 export type DocumentLine = {
   line_no: number;
   description?: string;
@@ -568,9 +631,57 @@ export type GeneralLedger = {
     transaction_amount?: Minor;
     transaction_currency?: string;
     tax_code?: string;
+    dimensions?: Record<string, string>;
     running_balance?: Minor;
   }[];
   totals: { debit: Minor; credit: Minor; count: number };
+  /** Echoed back when `?dimension=` narrowed the report, so the screen can say
+   *  the figures are a slice rather than the whole ledger. */
+  dimension_filter?: Record<string, string>;
+};
+
+/**
+ * The P&L with a column per value of one axis.
+ *
+ * The `__unallocated` column is the reason this report can be trusted: every
+ * income and expense line lands in exactly one column, so the columns sum to
+ * the entity's own result. A dimensional report that dropped untagged lines
+ * would look tidier and would not reconcile with the income statement.
+ *
+ * `amounts` is keyed by column code, and a column with no movement on a row is
+ * present as zero rather than absent — Ledger fills the grid.
+ */
+export type DimensionPnl = {
+  object: "report";
+  report: "dimension_profit_and_loss";
+  axis: { key: string; name: string };
+  period: { from: Day; to: Day; label: string };
+  currency: string;
+  columns: { code: string; name: string; owner?: string; unallocated: boolean }[];
+  rows: {
+    account_code: string;
+    account_name: string;
+    type: "income" | "expense";
+    subtype?: string;
+    amounts: Record<string, Minor>;
+    total: Minor;
+    total_formatted: string;
+  }[];
+  totals: {
+    revenue: Record<string, Minor>;
+    expenses: Record<string, Minor>;
+    net: Record<string, Minor>;
+    entity_revenue: Minor;
+    entity_expenses: Minor;
+    entity_net: Minor;
+  };
+  allocation: {
+    unallocated_net: Minor;
+    /** Share of P&L movement that carries a value on this axis. Null when
+     *  nothing moved in the period. */
+    percent_allocated: number | null;
+    hint: string;
+  };
 };
 
 export type Aging = {

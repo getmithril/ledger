@@ -19,7 +19,7 @@
 // recorded and the deployment drives it, not this tab. That is the whole reason
 // the answer is written to Ledger rather than held in the browser that asked.
 
-import { use, useCallback, useEffect, useRef, useState } from "react";
+import { use, useCallback, useEffect, useRef, type Ref } from "react";
 import Link from "next/link";
 import { ArrowLeft } from "@phosphor-icons/react";
 import {
@@ -31,7 +31,7 @@ import {
 import { SESSIONS, api, href } from "@/lib/ledger/paths";
 import type { AgentSessionDetail } from "@/lib/ledger/types";
 import { instant } from "@/lib/ledger/format";
-import { Page } from "@/components/shell/Page";
+import { Page, usePageScroll } from "@/components/shell/Page";
 import { SECTION_ICONS } from "@/components/shell/sections";
 import { Loaded } from "@/components/ledger/Loaded";
 import { TableSkeleton } from "@/components/ledger/Table";
@@ -75,8 +75,8 @@ export default function SessionPage({
   const reload = result.reload;
   const settled = useCallback(() => {
     reload();
-    // The lists in the sidebar and on the index both carry this session's
-    // state, and neither is on this page.
+    // The sidebar's list carries this session's state too, and it is not on
+    // this page.
     if (!entityId) return;
     invalidate(api(entityId, SESSIONS));
     // A session that wrote to the books moved every figure on every other
@@ -105,11 +105,15 @@ export default function SessionPage({
     <Page
       title={result.data?.title ?? "Session"}
       icon={SECTION_ICONS.sessions}
+      // No "all sessions" link under the title: every session on these books is
+      // already in the sidebar, beside this one and lit on the row you are
+      // reading. A link back to a list that is permanently on screen is a link
+      // to where you already are.
       description={
         scope ? (
-          <Link href={href(scope, "/sessions")} className="link inline-flex items-center gap-1.5">
+          <Link href={href(scope)} className="link inline-flex items-center gap-1.5">
             <ArrowLeft className="w-3.5 h-3.5" />
-            All sessions
+            Back to the books
           </Link>
         ) : undefined
       }
@@ -179,13 +183,20 @@ function Conversation({
     (t, i) => !(i === 0 && t.role === "user" && t.text.trim() === session.prompt.trim()),
   );
 
-  return (
-    <div className="flex flex-col gap-5">
-      <Asked prompt={session.prompt} />
+  // ONE LIST, the opening question included. It is the same bubble as every
+  // later one and the only thing that made it a special case was where it is
+  // stored, which is not a distinction the reader has.
+  const said = [{ role: "user", text: session.prompt, is_error: false }, ...turns];
+  const latest = said.reduce((at, turn, i) => (turn.role === "user" ? i : at), 0);
+  const { list, ask, room } = useRoomForTheAnswer(said.filter((t) => t.role === "user").length);
 
-      {turns.map((turn, i) =>
+  return (
+    <div ref={list} className="flex flex-col gap-5">
+      {said.map((turn, i) =>
         turn.role === "user" ? (
-          <Asked key={i} prompt={turn.text} />
+          // The one the room is measured from — the last thing asked, whether
+          // that is the question that opened the session or the ninth follow-up.
+          <Asked key={i} prompt={turn.text} ref={i === latest ? ask : undefined} />
         ) : (
           <div
             key={i}
@@ -227,13 +238,128 @@ function Conversation({
           the answer up if it arrives.
         </p>
       )}
+
+      {/* The room. Empty, unmeasured until something is asked, and it marks the
+          end of the conversation for whatever measures it then. */}
+      <div ref={room} aria-hidden />
     </div>
   );
 }
 
-function Asked({ prompt }: { prompt: string }) {
+/** How far under the top of the scroll box a question parks. Enough that it is
+ *  not touching the edge; not so much that it spends height the answer is about
+ *  to want. */
+const PARK = 16;
+
+/**
+ * Send a question to the top of the screen, and hold the rest of the screen
+ * empty under it for the answer.
+ *
+ * WHY THE ROOM. Ask a follow-up at the bottom of a long conversation and the
+ * answer is written below the fold, off screen, under a question that is also
+ * off screen — so the one thing you did lands where you cannot see it and the
+ * page appears not to have taken it. Every chat solves this the same way: the
+ * question goes to the top and blank space is added below so that it can get
+ * there, and the answer then fills that space rather than pushing everything up
+ * from underneath.
+ *
+ * THE SPACE IS SET ON THE ELEMENT, not held in state. It is recomputed on every
+ * turn the agent produces — shrinking by exactly what the answer just added, so
+ * that nothing under it moves — and a re-render per measurement would fight the
+ * scroll position it is trying to keep still. React owns what the conversation
+ * says; this owns one height.
+ *
+ * IT IS ONLY EVER ADDED AFTER A QUESTION IS ASKED. Arriving at an old session
+ * scrolls nothing and adds nothing: moving the scroll position of a page
+ * somebody is already reading is taking the one control they were using.
+ */
+function useRoomForTheAnswer(questions: number) {
+  const box = usePageScroll();
+  /** The conversation, the question the room is measured from, and the room. The
+   *  question is marked rather than the block below it wrapped in an element of
+   *  its own: a wrapper that starts at the LAST question moves half the
+   *  conversation into a different parent every time one is asked, and React
+   *  answers that by rebuilding all of it. */
+  const list = useRef<HTMLDivElement>(null);
+  const ask = useRef<HTMLDivElement>(null);
+  const room = useRef<HTMLDivElement>(null);
+  /** Whether a question has been parked at the top. Until one has, this hook
+   *  does nothing at all. */
+  const parked = useRef(false);
+  const asked = useRef(questions);
+
+  const measure = useCallback(() => {
+    const scroll = box?.current;
+    if (!parked.current || !scroll || !ask.current || !room.current) return;
+    // The question and everything written under it, measured between the two
+    // marks rather than from an element that holds them — the room itself sits
+    // below the second mark, so its own height is not in this and setting it
+    // cannot feed back into it.
+    const written =
+      room.current.getBoundingClientRect().top - ask.current.getBoundingClientRect().top;
+    // What is left of the screen once that has taken its share. It reaches zero
+    // as the answer grows past the fold, which is the point at which a
+    // conversation goes back to behaving like a page.
+    const spare = Math.max(0, scroll.clientHeight - written - PARK);
+    // Written only when it actually moves. This runs from a ResizeObserver whose
+    // subject contains the element being sized, so an unconditional write would
+    // be a resize of its own and every measurement would cost a second pass.
+    if (Math.abs(spare - room.current.offsetHeight) < 1) return;
+    room.current.style.height = `${spare}px`;
+  }, [box]);
+
+  useEffect(() => {
+    const grew = questions > asked.current;
+    asked.current = questions;
+    const scroll = box?.current;
+    if (!grew || !scroll || !ask.current) return;
+
+    parked.current = true;
+    // The room first: a scroll cannot reach a position the page is not tall
+    // enough to hold, and the browser would silently stop short of it.
+    measure();
+    const frame = requestAnimationFrame(() => {
+      const question = ask.current;
+      if (!question) return;
+      const top =
+        scroll.scrollTop +
+        question.getBoundingClientRect().top -
+        scroll.getBoundingClientRect().top -
+        PARK;
+      scroll.scrollTo({
+        top,
+        // The same setting `globals.css` honours for every other animation in
+        // the app. Somebody who has asked for less motion gets the position
+        // without the journey.
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "auto"
+          : "smooth",
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [questions, box, measure]);
+
+  // Re-measured as the answer arrives — turn by turn, and as a re-flowed window
+  // changes what "the rest of the screen" means. Watching the conversation
+  // rather than running a timer is what keeps the room and the text it is making
+  // room for in step: the answer grows by exactly what the room gives up, so
+  // nothing below either of them moves and the question stays where it was put.
+  useEffect(() => {
+    const scroll = box?.current;
+    const conversation = list.current;
+    if (!scroll || !conversation) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(conversation);
+    observer.observe(scroll);
+    return () => observer.disconnect();
+  }, [box, measure]);
+
+  return { list, ask, room };
+}
+
+function Asked({ prompt, ref }: { prompt: string; ref?: Ref<HTMLDivElement> }) {
   return (
-    <div className="flex justify-end">
+    <div ref={ref} className="flex justify-end">
       <div className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-[var(--line)] bg-[var(--surface)] px-4 py-2.5 text-[13.5px]">
         {prompt}
       </div>

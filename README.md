@@ -410,6 +410,12 @@ result. A dimensional report that silently drops untagged lines looks tidier and
 is a lie — the untagged lines are exactly the ones someone needs to go and fix.
 `GET /dimensions` reports coverage per axis for the same reason.
 
+All of it is on screen too: **Records → Cost centres & projects** keeps the axes
+and their values, **Reports → P&L by dimension** draws the columnar statement
+with its allocated share, and the income statement and general ledger take a
+dimension filter. Tagging itself happens where a line is booked, which is the
+API — the UI reads the tags and reports on them.
+
 ## Evidence
 
 Upload the actual PDF, two ways — raw bytes for anything speaking HTTP, base64

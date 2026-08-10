@@ -13,6 +13,7 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import type { DocumentLine, JournalEntry } from "@/lib/ledger/types";
 import { day, money, percent } from "@/lib/ledger/format";
+import { DimensionTags } from "./Dimensions";
 import { Table, Td, Th, Tr } from "./Table";
 
 /**
@@ -114,7 +115,15 @@ export function DocumentLines({
       {lines.map((line, i) => (
         <Tr key={line.line_no} index={i}>
           <Td muted>{line.line_no}</Td>
-          <Td>{line.description ?? <span className="text-[var(--steel)]">—</span>}</Td>
+          <Td>
+            {line.description ?? <span className="text-[var(--steel)]">—</span>}
+            {/* Which cost centre or project this line was booked against. Under
+                the description rather than in a column of its own: most
+                documents carry none, and a column that is empty on nine
+                screens out of ten is a column that has stopped meaning
+                anything. */}
+            <DimensionTags dimensions={line.dimensions} />
+          </Td>
           <Td mono muted>
             {line.account_code}
           </Td>
@@ -206,7 +215,10 @@ export function PostedEntry({ entry, entryHref }: { entry: JournalEntry; entryHr
       {entry.lines.map((line, i) => (
         <Tr key={line.line_no} index={i}>
           <Td mono>{line.account_code}</Td>
-          <Td muted>{line.description ?? "—"}</Td>
+          <Td muted>
+            {line.description ?? "—"}
+            <DimensionTags dimensions={line.dimensions} />
+          </Td>
           {foreign && (
             <Td num muted>
               {line.currency === entry.currency

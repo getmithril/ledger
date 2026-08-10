@@ -19,6 +19,13 @@ export const isGroup = (row: NavRow): row is Extract<NavRow, { children: NavItem
 // The nav answers ONE question — "what is in these books" — and the ordering is
 // the order a bookkeeper's day runs in, not the order the API documents.
 //
+// Sessions are NOT in here, and that is the point of the list. Asking the agent
+// for something is an act, not a place: the box is docked on every screen, the
+// sidebar carries the sessions themselves under their own heading, and the
+// "New session" row above this list starts one. A "Sessions" tab leading to a
+// page-shaped copy of the list already on screen was a destination that existed
+// to hold a button.
+//
 // Messages sits second, directly under Overview and above everything that is a
 // record, because it is the only row that is addressed TO the reader: the
 // overview says where the books stand, and the row under it is the conversation
@@ -34,12 +41,8 @@ export const isGroup = (row: NavRow): row is Extract<NavRow, { children: NavItem
 // is a document somebody links to, prints, or leaves open beside their work.
 export const NAV: NavRow[] = [
   { to: "", label: "Overview", icon: SECTION_ICONS.overview },
-  // Both conversations, and in this order: Sessions is what the reader says to
-  // the agent that keeps these books, Messages is what they say to the people
-  // who own the engagement. Neither row starts anything — the box that does is
-  // docked under the page, on every screen — so this one goes to the record of
-  // what has been asked.
-  { to: "/sessions", label: "Sessions", icon: SECTION_ICONS.sessions },
+  // What the reader says to the people who own the engagement — the other
+  // conversation, the one with a record of its own worth a page.
   { to: "/messages", label: "Messages", icon: SECTION_ICONS.messages },
   { to: "/invoices", label: "Invoices", icon: SECTION_ICONS.invoices },
   { to: "/bills", label: "Bills", icon: SECTION_ICONS.bills },
@@ -52,6 +55,10 @@ export const NAV: NavRow[] = [
     icon: SECTION_ICONS.reports,
     children: [
       { to: "/reports/income-statement", label: "Income statement", icon: SECTION_ICONS.incomeStatement },
+      // Directly under the income statement, because it IS the income
+      // statement — the same period, the same figures, split into a column per
+      // cost centre. Anywhere else in this list it reads as a different report.
+      { to: "/reports/dimension-pnl", label: "P&L by dimension", icon: SECTION_ICONS.dimensionPnl },
       { to: "/reports/balance-sheet", label: "Balance sheet", icon: SECTION_ICONS.balanceSheet },
       { to: "/reports/cash-flow", label: "Cash flow", icon: SECTION_ICONS.cashFlow },
       { to: "/reports/trial-balance", label: "Trial balance", icon: SECTION_ICONS.trialBalance },
@@ -67,6 +74,12 @@ export const NAV: NavRow[] = [
       { to: "/accounts", label: "Chart of accounts", icon: SECTION_ICONS.accounts },
       { to: "/parties", label: "Customers & vendors", icon: SECTION_ICONS.parties },
       { to: "/tax-codes", label: "Tax codes", icon: SECTION_ICONS.taxCodes },
+      // "Cost centres & projects" rather than "Dimensions", for the same reason
+      // the row above it says "Customers & vendors" rather than "Parties": the
+      // API's word is the general one, and the reader's word is the two things
+      // they actually keep in there. Somebody looking for cost centres in the
+      // palette types "cost", not "dimension".
+      { to: "/dimensions", label: "Cost centres & projects", icon: SECTION_ICONS.dimensions },
       { to: "/documents", label: "Documents", icon: SECTION_ICONS.documents },
       { to: "/audit-log", label: "Audit log", icon: SECTION_ICONS.auditLog },
     ],

@@ -123,20 +123,28 @@ export function SearchRow() {
     <SidebarMenuButton tooltip="Search — ⌘K" onClick={open}>
       <MagnifyingGlass weight="duotone" />
       <span className="min-w-0 flex-1 truncate text-[var(--steel)]">Search</span>
-      <Keys />
+      <Chord letter="K" />
     </SidebarMenuButton>
   );
 }
 
-/** ⌘K or Ctrl K, decided in an effect rather than at render: the server has no
- *  idea which keyboard this is, and guessing would hydrate to a mismatch. The
- *  box holds its width through the one frame where the answer is unknown. */
-function Keys() {
+/** ⌘ or Ctrl and a letter, decided in an effect rather than at render: the
+ *  server has no idea which keyboard this is, and guessing would hydrate to a
+ *  mismatch. The box holds its width through the one frame where the answer is
+ *  unknown. Exported because the sidebar has a second chord to show and two
+ *  copies of this guess is how they end up disagreeing.
+ *
+ *  The modifiers are written in each platform's own order — ⇧⌘O on a Mac,
+ *  ^⇧O everywhere else — because a chord printed in the other system's order
+ *  is read twice before it is believed. */
+export function Chord({ letter, shift = false }: { letter: string; shift?: boolean }) {
   const [mac, setMac] = useState<boolean | null>(null);
   useEffect(() => setMac(/mac|iphone|ipad/i.test(navigator.userAgent)), []);
+  const keys =
+    mac === null ? "" : mac ? `${shift ? "⇧" : ""}⌘${letter}` : `^${shift ? "⇧" : ""}${letter}`;
   return (
     <kbd className="shrink-0 min-w-[24px] rounded border border-[var(--line)] px-1 py-px text-center font-sans text-[10px] leading-[14px] text-[var(--steel)] group-data-[collapsible=icon]:hidden">
-      {mac === null ? "" : mac ? "⌘K" : "^K"}
+      {keys}
     </kbd>
   );
 }

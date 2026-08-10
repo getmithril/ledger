@@ -16,32 +16,26 @@ import {
   Settings,
   Users,
 } from "lucide-react";
-import { Gear } from "@phosphor-icons/react";
+import { Gear, PencilSimpleLine } from "@phosphor-icons/react";
 import { useQuery } from "convex/react";
 import { api } from "@ledger/_generated/api";
 
 import { EntityAvatar } from "@/components/LedgerMark";
-import { Composer } from "@/components/ledger/Composer";
+import { Composer, NewSessionProvider, useNewSession } from "@/components/ledger/Composer";
 import {
+  useCan,
   useOrganization,
   useOrganizations,
   useEntities,
   useEntityId,
   useLedger,
 } from "@/lib/ledger/client";
-import {
-  CHOOSE,
-  NEW,
-  SESSIONS,
-  SESSIONS_IN_SIDEBAR,
-  api as apiPath,
-  href,
-} from "@/lib/ledger/paths";
+import { CHOOSE, NEW, SESSIONS, api as apiPath, href } from "@/lib/ledger/paths";
 import { SOLO } from "@/lib/ledger/mode";
 import type { AgentSession, Overview, Page as PageEnvelope } from "@/lib/ledger/types";
 import { NavTransitionProvider, PageTransition, useNav } from "./PageTransition";
 import { ConfirmProvider } from "./Confirm";
-import { CommandPaletteProvider, SearchRow } from "./CommandPalette";
+import { Chord, CommandPaletteProvider, SearchRow } from "./CommandPalette";
 import { NAV, isGroup, type NavItem, type NavRow } from "./nav";
 import {
   Sidebar,
@@ -494,18 +488,68 @@ function SessionDot({ status }: { status: AgentSession["status"] }) {
 }
 
 /**
+ * Starting one — a row that goes nowhere.
+ *
+ * It sits with Search rather than in the "Books" list, because it is not one of
+ * the books' sections: it is an ACT, and the two rows above the nav are the two
+ * acts the whole app is driven by. What it does is put the caret in the box
+ * docked at the bottom of the screen — and step off a session's own page first,
+ * where that box would otherwise be continuing the conversation being read.
+ *
+ * Nothing at all for somebody who may only read, exactly as the composer it
+ * points at renders nothing for them. A control that opens a box that is not
+ * there is worse than the absence.
+ */
+function NewSessionRow() {
+  const { start } = useNewSession();
+  const can = useCan();
+  if (!can("books.write")) return null;
+  return (
+    <SidebarMenuButton
+      // "New" is what it says and "New session" is what it does. The word on
+      // its own is enough BECAUSE of where it sits — directly above the list of
+      // sessions, which is the only thing in this sidebar you can have a new
+      // one of — and anything longer would be a row explaining itself. The
+      // full phrase stays in the tooltip and for a screen reader, where there
+      // is no list underneath to say it for us.
+      aria-label="New session"
+      tooltip="New session — ⇧⌘O"
+      onClick={start}
+      // The plus is a 22px disc rather than a 16px glyph, so the padding is
+      // pulled in by the difference: the label then starts on exactly the same
+      // x as "Search" above it, which is the one thing that would give this
+      // away as a different kind of row rather than a heavier one.
+      className="!pl-[5px] !pr-2 gap-[5px] group-data-[collapsible=icon]:!pr-[5px]"
+    >
+      {/* A PENCIL, not a plus. A plus adds a record — another invoice, another
+          account — and this adds nothing to the books: it puts a caret in a box
+          and waits for a sentence. The mark for that is the one every surface
+          you write into uses. */}
+      <span
+        aria-hidden
+        className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full bg-[rgba(var(--ink-rgb),0.10)] text-[var(--ink)] transition-colors duration-200 group-hover/menu-button:bg-[rgba(var(--ink-rgb),0.16)]"
+      >
+        {/* Past the sidebar's `[&_svg]:size-4`, which is sized for a bare row
+            icon and reads as a crowded disc inside one. */}
+        <PencilSimpleLine className="!size-3.5" weight="bold" />
+      </span>
+      <span className="min-w-0 flex-1 truncate">New</span>
+      <Chord letter="O" shift />
+    </SidebarMenuButton>
+  );
+}
+
+/**
  * Every session on these books, newest first.
  *
  * IT IS THE FLEXIBLE ROW IN THE SIDEBAR — `flex-1 min-h-0` with its own
  * scroller — so that a hundred sessions scroll here instead of pushing the
  * account footer off the bottom of the window.
  *
- * There is no "New session" control above it, and no composer behind the
- * Sessions row either: the box is docked at the bottom of whatever screen you
- * are on, so starting one is never somewhere you have to go first.
- *
- * A SHORT PAGE, not all of them. The sidebar answers "what have I asked lately";
- * the Sessions page itself is where somebody goes to find one from March.
+ * THIS IS THE RECORD, all of it, and not a preview of a page elsewhere — there
+ * is no Sessions page any more, and a list that stopped at the most recent
+ * handful would put the session from March out of reach for good. It shows
+ * everything the one fetch returns, which is what `SESSIONS` asks for.
  */
 function SessionList({
   base,
@@ -517,7 +561,7 @@ function SessionList({
   pathname: string;
 }) {
   const { data } = useLedger<PageEnvelope<AgentSession>>(apiPath(entityId, SESSIONS));
-  const sessions = (data?.data ?? []).slice(0, SESSIONS_IN_SIDEBAR);
+  const sessions = data?.data ?? [];
   // Nothing at all until there is something to show. An empty labelled group is
   // a permanent piece of furniture explaining its own emptiness.
   if (sessions.length === 0) return null;
@@ -565,15 +609,18 @@ function AppSidebar() {
         <SidebarToggle className="group-data-[state=collapsed]:absolute group-data-[state=collapsed]:inset-0 group-data-[state=collapsed]:m-auto group-data-[state=collapsed]:opacity-0 group-data-[state=collapsed]:group-hover:opacity-100" />
       </SidebarHeader>
       <SidebarContent>
-        {/* Above the "Books" label and outside the group, because it is not one
-            of the books' sections — it is the way to all of them at once. First,
-            because a keyboard shortcut nobody can see is a shortcut nobody
-            uses. */}
+        {/* Above the "Books" label and outside the group, because neither of
+            these is one of the books' sections: one is the way to all of them at
+            once, the other is the way to ask for something. First, because a
+            keyboard shortcut nobody can see is a shortcut nobody uses. */}
         <SidebarGroup className="shrink-0 pb-0">
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
                 <SearchRow />
+              </SidebarMenuItem>
+              <SidebarMenuItem>
+                <NewSessionRow />
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>
@@ -653,7 +700,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               because ⌘K is answered from anywhere on the page and the sidebar's
               own row opens the same one dialog. */}
           <CommandPaletteProvider>
-            <Shell>{children}</Shell>
+            {/* Spans the sidebar and the composer both: the row that says "new
+                session" is in one and the box that becomes one is in the other,
+                and ⌘N is answered from anywhere between them. */}
+            <NewSessionProvider>
+              <Shell>{children}</Shell>
+            </NewSessionProvider>
           </CommandPaletteProvider>
         </ConfirmProvider>
       </NavTransitionProvider>

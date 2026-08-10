@@ -11,6 +11,11 @@ import { Loaded } from "@/components/ledger/Loaded";
 import { Statement } from "@/components/ledger/Statement";
 import { TableSkeleton } from "@/components/ledger/Table";
 import { FilterBar, PERIODS } from "@/components/ledger/FilterBar";
+import {
+  DimensionFilter,
+  describeDimensionFilter,
+  useDimensionAxes,
+} from "@/components/ledger/Dimensions";
 
 /**
  * Profit and loss for a period.
@@ -24,10 +29,13 @@ import { FilterBar, PERIODS } from "@/components/ledger/FilterBar";
 export default function IncomeStatementPage() {
   const entityId = useEntityId();
   const [period, setPeriod] = useState<string | undefined>("ytd");
+  const [dimension, setDimension] = useState<string | undefined>(undefined);
 
+  const axes = useDimensionAxes();
   const result = useLedger<IncomeStatement>(
-    entityId ? api(entityId, `/reports/income-statement${qs({ period })}`) : null,
+    entityId ? api(entityId, `/reports/income-statement${qs({ period, dimension })}`) : null,
   );
+  const slice = describeDimensionFilter(dimension, axes.data);
 
   return (
     <Page
@@ -35,11 +43,21 @@ export default function IncomeStatementPage() {
       icon={SECTION_ICONS.incomeStatement}
       description={
         result.data
-          ? `${result.data.period.label} · ${humanize(result.data.basis)} basis · ${result.data.currency}`
+          ? `${result.data.period.label} · ${humanize(result.data.basis)} basis · ${result.data.currency}${
+              // Said in the description rather than only in the control,
+              // because this is the line that gets read out of a screenshot —
+              // and a P&L for one cost centre that does not say so is a P&L
+              // somebody will take for the whole company.
+              slice ? ` · ${slice}` : ""
+            }`
           : undefined
       }
       actions={<FilterBar options={PERIODS} value={period} onChange={setPeriod} label="Period" />}
     >
+      <div className="mb-4 max-w-[420px]">
+        <DimensionFilter value={dimension} onChange={setDimension} />
+      </div>
+
       <Loaded result={result} skeleton={<TableSkeleton cols={2} rows={9} />}>
         {(report) => (
           <Statement

@@ -2,7 +2,7 @@
 
 // The box at the bottom of every screen.
 //
-// It is docked in the shell rather than living on the Sessions page, because
+// It is docked in the shell rather than living on a page of its own, because
 // the moment somebody wants to ask for something is the moment they are looking
 // at the thing they want asked about — a bill that is wrong, a bank line that
 // will not match, a report that does not say what they expected. Making them
@@ -39,7 +39,16 @@
 // it renders no children and never re-renders them — and `serialize` below is
 // the one place that turns it back into a string.
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { usePathname } from "next/navigation";
 import { ArrowUp, AtSign, Paperclip } from "lucide-react";
 import {
@@ -246,6 +255,87 @@ function IconButton({
   );
 }
 
+// -------------------------------------------------------------- starting one
+
+/**
+ * ASKING FOR SOMETHING NEW, from anywhere.
+ *
+ * There is no Sessions page to go to and no composer to find: the box is
+ * already on screen, so "New session" is not a destination, it is a caret. This
+ * context is the two lines of coordination that makes that true — the sidebar
+ * row and ⌘N say "start one", and the box below answers by taking focus.
+ *
+ * The one thing that is not just focus: on a session's own page the box
+ * CONTINUES that session (see `following`), so starting a new one has to leave
+ * that page first. It goes to the entity root, which is the one address in
+ * these books that is about no particular record.
+ */
+type NewSession = {
+  /** Put the reader in a box that will open a new session. */
+  start: () => void;
+  /** The composer, handing over the one thing this needs of it. Null on the
+   *  way out, so a stale editor is never focused. */
+  hold: (focus: (() => void) | null) => void;
+};
+
+const NewSessionCtx = createContext<NewSession>({ start: () => {}, hold: () => {} });
+
+export const useNewSession = () => useContext(NewSessionCtx);
+
+export function NewSessionProvider({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const organization = useOrganization();
+  const entityId = useEntityId();
+  const { leaveTo } = useNav();
+
+  /** A ref rather than state: the composer registers once and nothing re-renders
+   *  because of it. */
+  const focus = useRef<(() => void) | null>(null);
+  const hold = useCallback((f: (() => void) | null) => {
+    focus.current = f;
+  }, []);
+
+  const start = useCallback(() => {
+    // No box — no entity yet, or a reader who may only read — and then there is
+    // nothing to start. Checked BEFORE the navigation, so the chord never moves
+    // somebody off the session they are reading to no end.
+    const box = focus.current;
+    if (!box) return;
+    if (sessionOnScreen(pathname) && organization && entityId) {
+      leaveTo(href({ organizationId: organization.id, entityId }));
+    }
+    // Immediately, and not after the navigation: the box is docked in the shell
+    // rather than on the page, so it is not going anywhere — and a caret that
+    // waited for a route change would arrive after the reader started typing.
+    // A half-written draft is deliberately left alone; it is theirs.
+    box();
+  }, [pathname, organization, entityId, leaveTo]);
+
+  // ⇧⌘O, on the document, for the same reason ⌘K is: it has to answer from
+  // inside the composer's own contenteditable, where "o" is text and "⇧⌘o" is
+  // not.
+  //
+  // NOT ⌘N, which every browser keeps for a new window and never hands to the
+  // page — a shortcut the app prints on a row and then cannot honour is worse
+  // than no shortcut. ⇧⌘O is free, is what every other box like this one uses
+  // for the same act, and is a chord the page is actually allowed to have.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "o" && e.key !== "O") return;
+      if (!e.metaKey && !e.ctrlKey) return;
+      if (!e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      start();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [start]);
+
+  const value = useMemo(() => ({ start, hold }), [start, hold]);
+
+  return <NewSessionCtx.Provider value={value}>{children}</NewSessionCtx.Provider>;
+}
+
 export function Composer() {
   const entityId = useEntityId();
   const organization = useOrganization();
@@ -283,6 +373,17 @@ export function Composer() {
   useEffect(() => {
     setIndex((i) => Math.min(i, Math.max(0, flat.length - 1)));
   }, [flat.length]);
+
+  /** What "New session" and ⌘N do, once there is a box to do it to. The caret
+   *  goes to the END of whatever is already typed, which is where a draft is
+   *  carried on from. */
+  const { hold } = useNewSession();
+  useEffect(() => {
+    hold(() => {
+      if (editor.current) focusEnd(editor.current);
+    });
+    return () => hold(null);
+  }, [hold]);
 
   /** Escape closes the menu over an `@word` that is still sitting in the draft,
    *  and every keystroke after it would find that word again and reopen. So the
@@ -417,9 +518,8 @@ export function Composer() {
       // box. Cleared here and not in `finally`: a send that failed keeps them.
       trays.clear();
 
-      // Both session lists — the Sessions page's and the sidebar's — are the
-      // same path, so one invalidation moves both, and it happens before any
-      // navigation so the row is there when the screen it belongs to arrives.
+      // The sidebar's list, before any navigation, so the row is already there
+      // when the screen it belongs to arrives.
       // The session's own page is dropped too: it is showing the turn before
       // this one, and on a follow-up it is the screen being read right now.
       invalidate(api(entityId, SESSIONS));
@@ -468,8 +568,9 @@ export function Composer() {
   const ready = busy === null && !working && (!empty || tray.sendable.length > 0);
 
   // Nothing to compose against yet, or nothing this person may do with it. A
-  // permanently disabled box is furniture that explains itself to nobody; the
-  // Sessions page says why in a sentence instead.
+  // permanently disabled box is furniture that explains itself to nobody, so a
+  // reader who may only read gets no box and no "New session" row either —
+  // what they can do here is read the sessions in the sidebar.
   if (!entityId || !organization || !can("books.write")) return null;
 
   const startMention = () => {

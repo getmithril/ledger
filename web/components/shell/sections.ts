@@ -10,6 +10,7 @@ import {
   ArrowsDownUp,
   Bank,
   ChartLineUp,
+  Columns,
   ChatsCircle,
   ClockCounterClockwise,
   CreditCard,
@@ -22,6 +23,7 @@ import {
   Receipt,
   Scales,
   Sparkle,
+  Tag,
   TreeStructure,
   Users,
   type Icon as PhosphorIcon,
@@ -43,12 +45,14 @@ export type Section =
   | "balanceSheet"
   | "cashFlow"
   | "generalLedger"
+  | "dimensionPnl"
   | "arAging"
   | "apAging"
   | "records"
   | "accounts"
   | "parties"
   | "taxCodes"
+  | "dimensions"
   | "documents"
   | "auditLog";
 
@@ -75,6 +79,9 @@ export const SECTION_ICONS: Record<Section, PhosphorIcon> = {
   balanceSheet: Scales,
   cashFlow: ArrowsDownUp,
   generalLedger: ListChecks,
+  // Columns, because that is literally what the report is: one column per cost
+  // centre, and one more for what nobody tagged.
+  dimensionPnl: Columns,
   // Both ageings wear the clock, because what they are ABOUT is time — how
   // long a balance has been sitting — and the direction is said by the label.
   arAging: ClockCounterClockwise,
@@ -84,6 +91,9 @@ export const SECTION_ICONS: Record<Section, PhosphorIcon> = {
   accounts: TreeStructure,
   parties: Users,
   taxCodes: Percent,
+  // A tag, because that is what a dimension is on a line — a label put on a
+  // posting so a report can gather it up later.
+  dimensions: Tag,
   documents: Archive,
   auditLog: ClockCounterClockwise,
 };

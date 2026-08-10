@@ -1,7 +1,26 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { createContext, useContext, useRef, type ReactNode, type RefObject } from "react";
 import type { PhosphorIcon } from "./sections";
+
+/**
+ * The element that scrolls, for the one screen that has to drive it.
+ *
+ * Almost nothing should: a page that moves the scroll position under a reader
+ * is a page that takes the one control they were using. The session
+ * conversation is the exception every chat makes — a question you just asked
+ * goes to the top so the answer has the screen to be written into — and it can
+ * only do that if it can reach the box that scrolls, which is here and not in
+ * the page's own tree.
+ *
+ * Null outside a `Page`, so a caller that ends up somewhere else does nothing
+ * rather than reaching for `document`.
+ */
+const ScrollBox = createContext<RefObject<HTMLDivElement | null> | null>(null);
+
+export function usePageScroll() {
+  return useContext(ScrollBox);
+}
 
 // The frame every screen renders in. One place, so page titles, gutters and the
 // scroll container can't drift between sections — the thing that makes an app
@@ -34,31 +53,34 @@ export function Page({
 }) {
   const measure =
     width === "full" ? "max-w-none" : width === "wide" ? "max-w-[1400px]" : "max-w-[1040px]";
+  const box = useRef<HTMLDivElement>(null);
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto">
-      <div className={`mx-auto w-full px-8 py-7 ${measure}`}>
-        <div className="flex items-start gap-3 mb-7">
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              {Icon && (
-                <Icon
-                  weight="duotone"
-                  // Sized off the heading's cap rather than its box, so the mark
-                  // sits ON the baseline row instead of towering over the word.
-                  className="w-[21px] h-[21px] shrink-0"
-                  style={{ color: iconColor ?? "var(--steel)" }}
-                  aria-hidden
-                />
-              )}
-              <h1 className="text-[22px] font-semibold tracking-[-0.02em] m-0 truncate">{title}</h1>
+    <ScrollBox.Provider value={box}>
+      <div ref={box} className="flex-1 min-h-0 overflow-y-auto">
+        <div className={`mx-auto w-full px-8 py-7 ${measure}`}>
+          <div className="flex items-start gap-3 mb-7">
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2">
+                {Icon && (
+                  <Icon
+                    weight="duotone"
+                    // Sized off the heading's cap rather than its box, so the mark
+                    // sits ON the baseline row instead of towering over the word.
+                    className="w-[21px] h-[21px] shrink-0"
+                    style={{ color: iconColor ?? "var(--steel)" }}
+                    aria-hidden
+                  />
+                )}
+                <h1 className="text-[22px] font-semibold tracking-[-0.02em] m-0 truncate">{title}</h1>
+              </div>
+              {description && <p className="subtle mt-1 mb-0">{description}</p>}
             </div>
-            {description && <p className="subtle mt-1 mb-0">{description}</p>}
+            {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
           </div>
-          {actions && <div className="flex items-center gap-2 shrink-0">{actions}</div>}
+          {children}
         </div>
-        {children}
       </div>
-    </div>
+    </ScrollBox.Provider>
   );
 }
 

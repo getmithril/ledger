@@ -50,19 +50,14 @@ export function fileUrl(scope: Scope, documentId: string, options?: { download?:
 export const SESSIONS_RESOURCE = "/sessions";
 
 /**
- * The session list, fetched ONCE for the two places that show it.
+ * The session list, and there is only one place it is shown: the sidebar.
  *
- * The sidebar wants the recent handful and the Sessions page wants the lot, and
- * the obvious thing — two paths with two limits — would be two cache entries,
- * two round trips, and a write that has to remember to invalidate both. So
- * there is one path, the sidebar takes the top of it, and starting a session
- * moves both lists with one `invalidate`.
+ * The page that used to hold a second, longer copy of it is gone — a list on
+ * screen at all times does not need a page-shaped version of itself — so this
+ * one path is the whole record, one cache entry, and one `invalidate` when a
+ * session is started.
  */
 export const SESSIONS = `${SESSIONS_RESOURCE}?limit=100`;
-
-/** How many of those the sidebar shows. It answers "what have I asked lately";
- *  finding one from March is what the page is for. */
-export const SESSIONS_IN_SIDEBAR = 25;
 
 /**
  * The session being READ, if that is what is on screen.
@@ -73,8 +68,8 @@ export const SESSIONS_IN_SIDEBAR = 25;
  * passed down, because the composer is docked in the shell and has no page
  * above it to be told by.
  *
- * The index (`…/sessions`) is deliberately not a match — it is a list, and
- * there is no conversation on it to continue.
+ * Only a session's own page matches, which is the whole of what is under
+ * `…/sessions/` now — there is no index left to exclude.
  */
 export function sessionOnScreen(pathname: string): string | null {
   const found = /^\/l\/[^/]+\/[^/]+\/sessions\/([^/]+)\/?$/.exec(pathname);
