@@ -2,8 +2,8 @@
 
 // A screen that only exists when this deployment has accounts.
 //
-// `/signin`, `/connect` and `/join` all talk to a Convex deployment that solo
-// mode does not have. `middleware.ts` redirects them at run time, but that is
+// `/signin` and `/join` talk to a Convex deployment that solo mode does not
+// have. `middleware.ts` redirects them at run time, but that is
 // not enough on its own: `next build` PRERENDERS every route, and a page whose
 // body calls `useQuery` throws "Could not find Convex client" during the export
 // — the build fails on a page nobody can reach.

@@ -86,7 +86,13 @@ export const ROUTES: Route[] = [
   {
     method: "POST", path: "/v1/api-keys", op: "createApiKey", kind: "mutation", scope: "admin",
     group: "Access", summary: "Issue a new API key. The secret is returned once.",
-    body: { name: "Label.", scopes: 'Array of "read", "write", "admin".' },
+    body: {
+      name: "Label.",
+      scopes: 'Array of "read", "write", "admin".',
+      expires_in:
+        "Lifetime in seconds, 60 to 31536000. Omit for a key that lives until it is revoked. " +
+        "A key handed to something that will hold it less carefully than a config file wants a short one.",
+    },
   },
   {
     method: "DELETE", path: "/v1/api-keys/:keyId", op: "revokeApiKey", kind: "mutation", scope: "admin",
@@ -311,6 +317,7 @@ export const ROUTES: Route[] = [
     params: {
       status: "Comma-separated: draft,open,partially_paid,paid,written_off,void.",
       party: "Filter by customer.",
+      search: "Match the number, the customer's name, the reference or the memo.",
       overdue: "true for past-due only.",
       unpaid: "true for anything outstanding.",
       from: "Issued on/after.",
@@ -375,6 +382,7 @@ export const ROUTES: Route[] = [
     params: {
       status: "Comma-separated: draft,open,partially_paid,paid,written_off,void.",
       party: "Filter by vendor.",
+      search: "Match the number, the vendor's name, the reference or the memo.",
       overdue: "true for past-due only.",
       unpaid: "true for anything outstanding.",
       from: "Issued on/after.",
@@ -472,6 +480,7 @@ export const ROUTES: Route[] = [
     params: {
       direction: "received | made.",
       party: "Filter by party.",
+      search: "Match the party's name, the reference or the memo.",
       unapplied: "true for payments with money left to allocate.",
       from: "Paid on/after.",
       to: "Paid on/before.",
@@ -517,6 +526,7 @@ export const ROUTES: Route[] = [
     group: "Money", summary: "Direct spend with no bill behind it.",
     params: {
       status: "Comma-separated.",
+      search: "Match the vendor's name, the reference or the memo.",
       from: "Spent on/after.",
       to: "Spent on/before.",
       ...PAGE,
@@ -1007,26 +1017,231 @@ export const ROUTES: Route[] = [
     },
   },
 
+  // ------------------------------------------------------------ credentials
+  {
+    method: "GET", path: `${E}/credentials`, op: "listCredentials", kind: "query", scope: "read",
+    group: "Credentials",
+    summary: "Tokens held for other systems on this entity's behalf — which exist, never their values.",
+    params: {
+      provider: "Filter to one provider slug, e.g. bexio.",
+      ...PAGE,
+    },
+    hint:
+      "Enough to answer \"is bexio connected\" with a read-only key. The secret itself comes from " +
+      "GET .../credentials/{credential}/secret and needs `admin`.",
+  },
+  {
+    method: "POST", path: `${E}/credentials`, op: "createCredential", kind: "mutation", scope: "admin",
+    group: "Credentials",
+    summary: "Store a token for another system — a bexio API key, a payroll login — against this entity.",
+    body: {
+      provider: 'Lowercase slug of the system: "bexio", "abacus". Free-form; the ledger takes no view on who they are.',
+      secret: "The token, exactly as issued. Stored as given, trimmed of surrounding whitespace.",
+      name: "What it is, for whoever reads the list. Defaults to the provider.",
+      metadata: "{key: value} of non-secret facts — the bexio company id, the scopes it was issued with.",
+      external_id: "Your id; makes storing it idempotent.",
+      replace: "true to rotate: deletes the existing credential for this provider rather than keeping two.",
+    },
+    hint:
+      "Nothing in this API ever calls the provider. It stores the string and hands it back to an admin " +
+      "key; the integration belongs to whatever is driving these books. One credential per provider — a " +
+      "second is a conflict unless you send `replace`.",
+  },
+  {
+    // A GET that runs as a MUTATION, and the only one. Reading a secret stamps
+    // `last_used_at` and writes an audit row naming the key that did it, which
+    // is exactly the record you want to have afterwards. POST would have been
+    // the honest method for a write and a lie about what happened: 201 Created,
+    // for something that created nothing.
+    method: "GET", path: `${E}/credentials/:credentialId/secret`, op: "revealCredential", kind: "mutation", scope: "admin",
+    group: "Credentials",
+    summary: "The token itself. Requires an admin key, and every call is written to the audit log.",
+    hint:
+      "`read` and `write` keys cannot reach this — deliberately, since those are the keys that get handed " +
+      "to people and agents for day-to-day bookkeeping. Check the audit log for `credential.reveal` to see " +
+      "who has read one.",
+  },
+  {
+    method: "DELETE", path: `${E}/credentials/:credentialId`, op: "deleteCredential", kind: "mutation", scope: "admin",
+    group: "Credentials",
+    summary: "Forget a token. Hard delete — the secret is gone, the audit trail keeps that it existed.",
+  },
+
   // --------------------------------------------------------- agent context
   {
     method: "GET", path: `${E}/status`, op: "getStatus", kind: "query", scope: "read",
     group: "Agent context",
-    summary: "The carry-over briefing and everything the client still owes you.",
-    hint: "Read this before doing any work on an entity.",
-    params: { include_resolved: "true to include closed to-dos." },
+    summary: "The carry-over briefing plus every open thread. Read this first.",
+    hint:
+      "One call answers both halves of 'where does this stand': the prose somebody wrote, and what is " +
+      "still open. `counts.waiting_on_firm` is YOUR queue — threads the client has already answered.",
   },
   {
     method: "PUT", path: `${E}/status`, op: "updateStatus", kind: "mutation", scope: "write",
     group: "Agent context",
-    summary: "Write the carry-over summary and open/resolve client to-dos, in one call.",
+    summary: "Write the carry-over summary — prose for the next session, not for the client.",
     body: {
       summary: "Where the work stands, what is blocked, what the next session should do first.",
-      todos: '[{description}] to open, [{id, status:"resolved"}] to close. Client-facing asks only.',
-      resolve: "[todo_id] shorthand for closing them.",
-      cancel: "[todo_id] for asks that are no longer wanted, as opposed to answered.",
-      replace_todos: "true to cancel open to-dos not listed. Off by default, because dropping a client's outstanding request by accident is the failure mode that matters.",
     },
-    hint: "Call this at the end of every session, even when nothing was blocked.",
+    hint:
+      "Call this at the end of every session, even when nothing was blocked. Anything you need FROM " +
+      "the client is a thread, not a line in here.",
+  },
+
+  // --------------------------------------------------------------- threads
+  {
+    method: "GET", path: `${E}/threads`, op: "listThreads", kind: "query", scope: "read",
+    group: "Threads",
+    summary: "Conversations with the client, one per topic.",
+    params: {
+      status: "open (default) | resolved | all.",
+      waiting_on: "client | firm — whose move it is. `firm` is your own queue.",
+      category: "Your own classification, e.g. document, answer, approval.",
+      search: "Match the subject or the last message.",
+      ...PAGE,
+    },
+  },
+  {
+    method: "POST", path: `${E}/threads`, op: "createThread", kind: "mutation", scope: "write",
+    group: "Threads",
+    summary: "Open a conversation. Write ONE message covering everything you need — like an email.",
+    body: {
+      subject: "One line naming what this is about. Shown as the thread's title.",
+      body:
+        "The message. Put EVERYTHING you need from them in it — as many asks as you have, written " +
+        "out properly. This is the whole point: they read one message and answer once.",
+      author: 'client | firm. Defaults to "firm". A claim by the caller; this API has no user model.',
+      author_name: "Who to show as the sender. Defaults to the API key's name when the firm writes.",
+      documents: "[document_id] — files that came with this message. Uploaded beforehand.",
+      waiting_on: "client | firm. Defaults to the side that did NOT write it.",
+      category: "document | answer | approval | payment, or your own word.",
+      priority: "low | normal | high.",
+      due_date: "YYYY-MM-DD — when this needs answering by.",
+      related_type: "What in the books is stuck on this: invoice, bill, payment, expense, journal_entry, bank_transaction.",
+      related_id: "The id of that thing.",
+      separate_topic:
+        "true to open a thread even though one is already waiting on the client. Only for something " +
+        "that genuinely runs on its own track.",
+    },
+    hint:
+      "FEW THREADS, BIG MESSAGES. Four asks belong in one message, not four threads — four threads is " +
+      "four things for the client to track and four places to reply. Opening a second thread while one " +
+      "is still waiting on them is REFUSED, with the id of the one to post into instead.",
+  },
+  {
+    method: "GET", path: `${E}/threads/:threadId`, op: "getThread", kind: "query", scope: "read",
+    group: "Threads",
+    summary: "One thread with every message in it, oldest first.",
+  },
+  {
+    method: "POST", path: `${E}/threads/:threadId/messages`, op: "postThreadMessage", kind: "mutation", scope: "write",
+    group: "Threads",
+    summary: "Say something in a thread. Hands it to the other side unless you say otherwise.",
+    body: {
+      body: "The message.",
+      author: 'client | firm. Defaults to "firm".',
+      author_name: "Who to show as the sender.",
+      documents: "[document_id] — files that came with this message.",
+      waiting_on: 'client | firm. Defaults to the other side. Set it to your own side for "let me check and come back".',
+      resolve: "true to close the thread with this message, for the reply that ends it.",
+      resolution_note: "How it ended, when resolving. Optional — the message usually says it.",
+    },
+    hint: "Messages are append-only: no edit, no delete. Posting into a resolved thread reopens it.",
+  },
+  {
+    method: "PATCH", path: `${E}/threads/:threadId`, op: "updateThread", kind: "mutation", scope: "write",
+    group: "Threads",
+    summary: "Close a thread, rename it, or point it at the entry it is about — without saying anything.",
+    body: {
+      status: "open | resolved.",
+      resolution_note: "How it ended.",
+      subject: "Rename the topic.",
+      category: "document | answer | approval | payment, or your own word.",
+      priority: "low | normal | high.",
+      due_date: "YYYY-MM-DD, or null to clear.",
+      related_type: "invoice | bill | payment | expense | journal_entry | bank_transaction.",
+      related_id: "The id of that thing.",
+      waiting_on: "client | firm.",
+    },
+    hint: "To close it AND say why in the same breath, POST the message with `resolve: true` instead.",
+  },
+  // -------------------------------------------------------------- sessions
+  //
+  // The record of agent work on these books. Ledger stores it and runs nothing:
+  // the agent is on another host, reached by whoever opens the session with a
+  // credential this deployment never holds. That is why the answer arrives by
+  // PATCH rather than as the response to the POST — see ops/sessions.ts.
+  {
+    method: "GET", path: `${E}/sessions`, op: "listAgentSessions", kind: "query", scope: "read",
+    group: "Agent context",
+    summary: "Sessions of agent work on these books, newest first.",
+    params: {
+      status: "running | completed | failed | expired | all (default).",
+      search: "Match the title, the prompt or the answer.",
+      ...PAGE,
+    },
+    hint:
+      "`/status` is the summary a session leaves for the next one; this is the sessions themselves. " +
+      "Read it when you need what was actually asked rather than somebody's compression of it.",
+  },
+  {
+    method: "POST", path: `${E}/sessions`, op: "openAgentSession", kind: "mutation", scope: "write",
+    group: "Agent context",
+    summary: "Record that a session was opened, and what it was asked. Starts nothing.",
+    body: {
+      prompt: "What the agent was asked. Kept verbatim.",
+      title: "One line for a list. Defaults to the first 80 characters of the prompt.",
+      documents:
+        "[document_id] — evidence handed to this session, uploaded beforehand. Recorded, not claimed: " +
+        "`linked_type`/`linked_id` stay free for the entry the file eventually proves.",
+      agent_chat_id: "The conversation's id on the agent host, if you have it already.",
+      agent_run_id: "The turn's id on the agent host, if you have it already.",
+    },
+    hint:
+      "Call this BEFORE reaching the agent, not after: a session recorded first survives a run that " +
+      "fails or a caller that crashes, and those are the ones somebody will want to look at. " +
+      "PATCH the answer in when it comes back.",
+  },
+  {
+    method: "GET", path: `${E}/sessions/:sessionId`, op: "getAgentSession", kind: "query", scope: "read",
+    group: "Agent context",
+    summary: "One session in full: the prompt, the answer, and every turn in between.",
+  },
+  {
+    method: "POST", path: `${E}/sessions/:sessionId/messages`, op: "askAgentSession", kind: "mutation", scope: "write",
+    group: "Agent context",
+    summary: "Ask the same session something else. Records the question; starts nothing.",
+    body: {
+      prompt: "The next question. Appended to the transcript verbatim.",
+      documents:
+        "[document_id] — evidence for THIS turn, uploaded beforehand. Added to the session's " +
+        "`documents` and left outstanding in `pending_documents` beside the question.",
+    },
+    hint:
+      "One at a time: a session still `running` refuses this, and so does one that expired. The " +
+      "question lands in `pending_prompt` for whoever drives the agent host to pick up — the same " +
+      "two-step as opening a session, for the same reason.",
+  },
+  {
+    method: "PATCH", path: `${E}/sessions/:sessionId`, op: "recordAgentSession", kind: "mutation", scope: "write",
+    group: "Agent context",
+    summary: "Record how a session went — the answer, the transcript, or just that it ended.",
+    body: {
+      status: "running | completed | failed | expired.",
+      answer: "The agent's answer, as prose.",
+      error: "Why it ended badly, in the agent host's words.",
+      transcript: "[{ role, text, at, is_error }] — every turn, oldest first.",
+      agent_chat_id: "The conversation's id on the agent host.",
+      agent_run_id: "The turn's id on the agent host.",
+      cost_usd: "What the run cost, if the agent host said. Records nothing in the books.",
+      pending_prompt: "`null` once you have put the outstanding question to the agent host.",
+      pending_documents:
+        "`null` once you have given the agent host this turn's files. They stay listed in " +
+        "`documents` — what is cleared is \"still to deliver\", not \"was ever attached\".",
+    },
+    hint:
+      "Send only what you have learned since last time; every field is optional. A session ends " +
+      "ONCE — a late poll cannot walk a finished session back to running, so this is safe to retry.",
   },
   {
     method: "GET", path: `${E}/entity-doc`, op: "getEntityDoc", kind: "query", scope: "read",

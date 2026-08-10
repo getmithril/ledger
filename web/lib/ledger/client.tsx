@@ -38,12 +38,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useAction, useQuery } from "convex/react";
-import { api } from "@/convex/_generated/api";
-import type { Id } from "@/convex/_generated/dataModel";
+import { useQuery } from "convex/react";
+import { api } from "@ledger/_generated/api";
+import { CAPABILITIES, type Capability, type OrganizationRole } from "@ledger/lib/permissions";
 import type { ApiErrorBody } from "./types";
 import { errorMessage } from "./errors";
-import { SOLO, SOLO_CONNECTION_ID } from "./mode";
+import { SOLO, SOLO_ORGANIZATION_ID } from "./mode";
 
 // ---------------------------------------------------------------- the cache
 
@@ -55,11 +55,33 @@ type CacheEntry = { value: unknown; at: number };
  *  balance to the next person to sign in on a shared machine. */
 const CACHE = new Map<string, CacheEntry>();
 
-/** Drop everything. Called when the connection changes, because a cache keyed
+/** Drop everything. Called when the organization changes, because a cache keyed
  *  only by path would otherwise show one organization's rows under another's
  *  name for the moment before the refetch lands. */
 export function clearLedgerCache() {
   CACHE.clear();
+}
+
+/**
+ * Who is reading which path, so a write can tell them it has moved.
+ *
+ * `reload()` only reaches the hook that owns it, and the reader that goes stale
+ * after a write is usually somewhere else on the screen: answering a request
+ * changes the open-request count in the SIDEBAR, which rides on `/overview` in
+ * a component the Requests page has never heard of. Dropping the cache entry
+ * alone would not do it either — that component is mounted and holding its last
+ * response — so the entry is dropped and its readers are woken.
+ */
+const READERS = new Map<string, Set<() => void>>();
+
+function subscribe(key: string, wake: () => void): () => void {
+  const set = READERS.get(key) ?? new Set();
+  set.add(wake);
+  READERS.set(key, set);
+  return () => {
+    set.delete(wake);
+    if (set.size === 0) READERS.delete(key);
+  };
 }
 
 // ------------------------------------------------------------- the transport
@@ -73,66 +95,94 @@ export type EntitySummary = {
   functional_currency: string;
 };
 
-/** The two backends, behind one shape. */
+/** How a screen reaches the books. One implementation now, in both modes: a
+ *  POST to `app/api/ledger/route.ts`, which holds the key. */
 type Transport = {
   request: (path: string, method?: string, body?: unknown) => Promise<LedgerResponse>;
-  /** Separate from `request` because in ACCOUNTS mode the entity list must be
-   *  FILTERED by the membership's allowlist, and that filtering happens server
-   *  side. In SOLO there is nobody to filter for, so it is a plain call. */
   listEntities: () => Promise<EntitySummary[]>;
 };
 
 // ------------------------------------------------------------- the provider
 
-export type ConnectionInfo = {
-  _id: Id<"connections">;
+export type OrganizationInfo = {
+  id: string;
   name: string;
-  baseUrl: string;
-  role: "admin" | "member" | "viewer";
-  entityIds: string[] | null;
+  role: OrganizationRole;
+  /** What this person may do, already resolved against the organization's own
+   *  role settings. Screens ask this rather than comparing role names, for the
+   *  same reason the API does: a role is configurable and a capability is the
+   *  question actually being asked. */
+  capabilities: Capability[];
+  /** Which books they may reach. `undefined` is every one, now and in future. */
+  entityIds: string[] | undefined;
 };
 
 type LedgerContext = {
-  connection: ConnectionInfo | null;
-  /** Every connection this person belongs to; `undefined` while it is in
+  organization: OrganizationInfo | null;
+  /** Every organization this person belongs to; `undefined` while it is in
    *  flight. The distinction matters — "we haven't asked yet" and "you belong
    *  to none" send the visitor to two different screens. */
-  connections: ConnectionInfo[] | undefined;
+  organizations: OrganizationInfo[] | undefined;
   entityId: string | null;
   transport: Transport | null;
 };
 
 const Ctx = createContext<LedgerContext>({
-  connection: null,
-  connections: undefined,
+  organization: null,
+  organizations: undefined,
   entityId: null,
   transport: null,
 });
 
-export function useConnection() {
-  return useContext(Ctx).connection;
+export function useOrganization() {
+  return useContext(Ctx).organization;
 }
 
-export function useConnections() {
-  return useContext(Ctx).connections;
+export function useOrganizations() {
+  return useContext(Ctx).organizations;
 }
 
 /** The entity whose books are on screen. Null on the screens that have none —
- *  connecting, joining, picking. */
+ *  choosing, joining, opening. */
 export function useEntityId() {
   return useContext(Ctx).entityId;
 }
 
-export function useCan(): (action: "write" | "administer") => boolean {
-  const connection = useConnection();
+/** Whether this person holds a capability. The names are Ledger's own
+ *  (`convex/lib/permissions.ts`), so a control hidden here and a call refused
+ *  there are answering from the same list rather than two that drift. */
+export function useCan(): (capability: Capability) => boolean {
+  const organization = useOrganization();
   return useCallback(
-    (action) => {
-      if (!connection) return false;
-      if (action === "administer") return connection.role === "admin";
-      return connection.role === "admin" || connection.role === "member";
-    },
-    [connection],
+    (capability) => organization?.capabilities.includes(capability) ?? false,
+    [organization],
   );
+}
+
+/** The one transport, built per organization. In SOLO there is no organization
+ *  to name and the handler uses its configured key instead. */
+function transportFor(organizationId: string | null): Transport {
+  const post = async (path: string, method?: string, body?: unknown): Promise<LedgerResponse> => {
+    const response = await fetch("/api/ledger", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ organizationId, path, method, body }),
+    });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  };
+
+  return {
+    request: post,
+    // A plain call now. It used to be a separate server-side action because the
+    // entity list had to be filtered by the member's allowlist before it
+    // reached the browser — Ledger does that itself now, so asking it for the
+    // entities this key can see returns exactly those.
+    async listEntities() {
+      const response = await post("/v1/entities?limit=500");
+      if (response.status !== 200) return [];
+      return ((response.body as { data?: EntitySummary[] } | null)?.data ?? []) as EntitySummary[];
+    },
+  };
 }
 
 /**
@@ -140,96 +190,79 @@ export function useCan(): (action: "write" | "administer") => boolean {
  *
  * Two implementations, chosen by a MODULE CONSTANT. That is what makes the
  * branch safe: `SOLO` is fixed for the lifetime of the bundle, so the two
- * components below never swap at runtime and neither one calls a hook
- * conditionally. Branching inside a single component would call `useAction` in
- * a tree that has no Convex client under it, which throws.
+ * components below never swap at runtime and neither calls a hook
+ * conditionally. Branching inside one component would call `useQuery` in a tree
+ * with no Convex client under it, which throws.
  */
 export function LedgerProvider(props: {
-  connectionId: Id<"connections"> | null;
+  organizationId: string | null;
   entityId: string | null;
   children: ReactNode;
 }) {
   return SOLO ? <SoloProvider {...props} /> : <AccountsProvider {...props} />;
 }
 
-/** One person, one ledger, no accounts. There is exactly one connection and it
- *  is synthetic — nothing is stored, so nothing is fetched to describe it. */
+/** One person, one ledger, no accounts. There is one organization and it is
+ *  synthetic — nothing is stored here, so nothing is fetched to describe it. */
 function SoloProvider({
   entityId,
   children,
 }: {
-  connectionId: Id<"connections"> | null;
+  organizationId: string | null;
   entityId: string | null;
   children: ReactNode;
 }) {
-  const value = useMemo<LedgerContext>(() => {
-    const transport: Transport = {
-      async request(path, method, body) {
-        const response = await fetch("/api/ledger", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path, method, body }),
-        });
-        return { status: response.status, body: await response.json().catch(() => null) };
-      },
-      async listEntities() {
-        const response = await this.request("/v1/entities?limit=500");
-        if (response.status !== 200) return [];
-        return ((response.body as { data?: EntitySummary[] } | null)?.data ?? []) as EntitySummary[];
-      },
-    };
-    return {
-      // `role: "admin"` because the only limit that exists in this mode is what
-      // Ledger will accept from the configured key. Claiming anything narrower
-      // here would hide controls that would in fact work.
-      connection: {
-        _id: SOLO_CONNECTION_ID as unknown as Id<"connections">,
+  const value = useMemo<LedgerContext>(
+    () => ({
+      // Every capability, because the only limit in this mode is what Ledger
+      // will accept from the configured key. Claiming anything narrower here
+      // would hide controls that would in fact work.
+      organization: {
+        id: SOLO_ORGANIZATION_ID,
         name: "Ledger",
-        baseUrl: "",
-        role: "admin",
-        entityIds: null,
+        role: "owner",
+        capabilities: [...CAPABILITIES],
+        entityIds: undefined,
       },
-      connections: undefined,
+      organizations: undefined,
       entityId,
-      transport,
-    };
-  }, [entityId]);
+      transport: transportFor(null),
+    }),
+    [entityId],
+  );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
 
-/** Many people, many ledgers. */
+/** Many people, one ledger. */
 function AccountsProvider({
-  connectionId,
+  organizationId,
   entityId,
   children,
 }: {
-  connectionId: Id<"connections"> | null;
+  organizationId: string | null;
   entityId: string | null;
   children: ReactNode;
 }) {
-  const connections = useQuery(api.connections.mine, {});
-  const requestAction = useAction(api.ledger.request);
-  const entitiesAction = useAction(api.ledger.entities);
-  const previous = useRef<Id<"connections"> | null>(null);
+  // Ledger's own deployment answers this — the only Convex query this app makes
+  // that is not sign-in. Books never come this way; see `scripts/architecture.test.ts`.
+  const organizations = useQuery(api.organizations.mine, {}) as OrganizationInfo[] | undefined;
+  const previous = useRef<string | null>(null);
 
   useEffect(() => {
-    if (previous.current && previous.current !== connectionId) clearLedgerCache();
-    previous.current = connectionId;
-  }, [connectionId]);
+    if (previous.current && previous.current !== organizationId) clearLedgerCache();
+    previous.current = organizationId;
+  }, [organizationId]);
 
   const value = useMemo<LedgerContext>(() => {
-    const list = connections as ConnectionInfo[] | undefined;
-    const connection = list?.find((c) => c._id === connectionId) ?? null;
-    const transport: Transport | null = connection
-      ? {
-          request: (path, method, body) =>
-            requestAction({ connectionId: connection._id, path, method, body }),
-          listEntities: () => entitiesAction({ connectionId: connection._id }),
-        }
-      : null;
-    return { connections: list, connection, entityId, transport };
-  }, [connections, connectionId, entityId, requestAction, entitiesAction]);
+    const organization = organizations?.find((o) => o.id === organizationId) ?? null;
+    return {
+      organizations,
+      organization,
+      entityId,
+      transport: organization ? transportFor(organization.id) : null,
+    };
+  }, [organizations, organizationId, entityId]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
@@ -258,9 +291,9 @@ export type LedgerResult<T> = {
  * conditional `useLedger` call is not, for the usual reason.
  */
 export function useLedger<T>(path: string | null): LedgerResult<T> {
-  const { connection, transport } = useContext(Ctx);
+  const { organization, transport } = useContext(Ctx);
 
-  const key = connection && path ? `${connection._id}${path}` : null;
+  const key = organization && path ? `${organization.id}${path}` : null;
   const cached = key ? CACHE.get(key) : undefined;
 
   const [data, setData] = useState<T | undefined>(cached?.value as T | undefined);
@@ -336,7 +369,110 @@ export function useLedger<T>(path: string | null): LedgerResult<T> {
     setNonce((n) => n + 1);
   }, [key]);
 
+  // Woken by `useLedgerInvalidate` when somebody else's write moved this path.
+  useEffect(() => {
+    if (!key) return;
+    return subscribe(key, () => setNonce((n) => n + 1));
+  }, [key]);
+
   return { data, error, loading, reload };
+}
+
+/**
+ * Tell every screen reading a path that it has changed.
+ *
+ * The companion to `useLedgerWrite`: the writer knows what its call touched,
+ * and the readers of that path are wherever they are. Paths are named exactly
+ * as they were fetched — `api(entityId, "/overview")` — because that string is
+ * the cache key, and a path invalidated with a different query string is a
+ * different path that nobody is reading.
+ */
+export function useLedgerInvalidate(): (path: string) => void {
+  const { organization } = useContext(Ctx);
+  return useCallback(
+    (path: string) => {
+      if (!organization) return;
+      const key = `${organization.id}${path}`;
+      CACHE.delete(key);
+      // A copy, because a woken reader that unmounts would otherwise mutate
+      // the set we are walking.
+      for (const wake of [...(READERS.get(key) ?? [])]) wake();
+    },
+    [organization],
+  );
+}
+
+// ---------------------------------------------------------------- the writes
+
+/**
+ * A write Ledger refused.
+ *
+ * It carries the API's own error BODY rather than a flattened string, so a
+ * failed write renders through the same `ApiError` as a failed read and the
+ * `hint` — the line Ledger writes as an instruction — survives. A thrown
+ * `Error` would leave the caller with one sentence and none of the four fields.
+ */
+export class LedgerError extends Error {
+  readonly body: ApiErrorBody;
+  constructor(body: ApiErrorBody) {
+    super(body.message);
+    this.name = "LedgerError";
+    this.body = body;
+  }
+}
+
+/**
+ * Write one Ledger path, and throw if it did not take.
+ *
+ * The counterpart to `useLedger`, and deliberately NOT a hook with state: a
+ * write is an event, several of them run in sequence (upload three files, then
+ * record the reply that names them), and the first failure has to stop the rest.
+ * `await` and `try` express that; a `{ error, loading }` triple does not.
+ *
+ * Nothing is invalidated here. The caller knows which read its write moved and
+ * calls that `LedgerResult`'s `reload()` — a blanket cache clear would blank
+ * every list in the tab to re-fetch one.
+ */
+export function useLedgerWrite(): (
+  path: string,
+  method: string,
+  body?: unknown,
+) => Promise<unknown> {
+  const { transport } = useContext(Ctx);
+
+  return useCallback(
+    async (path, method, body) => {
+      if (!transport) {
+        throw new LedgerError({
+          code: "unavailable",
+          message: "This app isn't connected to a ledger.",
+        });
+      }
+
+      let response: LedgerResponse;
+      try {
+        response = await transport.request(path, method, body);
+      } catch (thrown) {
+        // ACCOUNTS mode refuses some writes BEFORE the fetch — a viewer's role,
+        // an entity outside the membership's allowlist — and throws rather than
+        // answering. Those never reached Ledger, so there is no body to carry.
+        throw new LedgerError({
+          code: "refused",
+          message: errorMessage(thrown, "Couldn't reach the ledger."),
+        });
+      }
+
+      if (response.status >= 200 && response.status < 300) return response.body;
+      const failed = response.body as { error?: ApiErrorBody } | null;
+      throw new LedgerError(
+        failed?.error ?? {
+          code: "unexpected",
+          message: `The ledger answered HTTP ${response.status}.`,
+        },
+      );
+    },
+    [transport],
+  );
 }
 
 /**
@@ -352,8 +488,8 @@ export function useEntities(): {
   entities: EntitySummary[] | undefined;
   error: string | undefined;
 } {
-  const { connection, transport } = useContext(Ctx);
-  const key = connection ? `entities:${connection._id}` : null;
+  const { organization, transport } = useContext(Ctx);
+  const key = organization ? `entities:${organization.id}` : null;
 
   const [entities, setEntities] = useState<EntitySummary[] | undefined>(
     key ? (CACHE.get(key)?.value as EntitySummary[] | undefined) : undefined,

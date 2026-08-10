@@ -19,6 +19,12 @@
 :root {
   color-scheme: light;
 
+  /* Sampled from the flat field of `public/hero.jpg`, so the landing page's
+     background and its art are the same blue. It shows only where `cover`
+     leaves a gap — a phone held upright — and it does NOT follow the theme:
+     the hero is one picture, and half of it turning dark would be a seam. */
+  --hero-blue: #0168cd;
+
   /* Cool graphite overlay base — drives every rgba(var(--ink-rgb), …). */
   --ink-rgb: 20, 30, 45;
 
@@ -226,6 +232,60 @@ html[data-theme="dark"] .card {
   border-radius: 12px;
 }
 
+/* The composer's box (components/ledger/Composer.tsx).
+   `.surface` with two deliberate differences. A rounder corner, because this is
+   the one panel on the screen the reader types INTO, and the softer shape reads
+   as a field rather than as another slab of chrome. And a shadow that falls in
+   every direction instead of downward: the box is docked at the bottom with the
+   page scrolling behind it, so a light coming from above would leave its top
+   edge — the edge nearest the content — flat against that content. Kept faint;
+   it is meant to lift the box off the page, not to announce itself. */
+/* `.composer-menu` is the `@` menu that floats just above the box (Mentions.tsx)
+   — same shade, same family of corner, so the pair reads as one object. */
+.composer,
+.composer-menu {
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 22px;
+  box-shadow:
+    0 0 14px rgba(var(--ink-rgb), 0.045),
+    0 2px 8px -2px rgba(var(--ink-rgb), 0.05),
+    0 10px 30px -10px rgba(var(--ink-rgb), 0.08);
+  transition: border-color .18s ease, box-shadow .22s ease;
+}
+/* A hair tighter than the box: the menu is a list, and its rows sit 6px inside
+   the edge — at the box's full radius the top row's corner cuts the curve. */
+.composer-menu {
+  border-radius: 18px;
+}
+/* Typing in it lifts it a little further — the same shadow, one step stronger,
+   so the change reads as the box coming forward rather than as a ring. */
+.composer:focus-within {
+  border-color: rgba(var(--ink-rgb), 0.13);
+  box-shadow:
+    0 0 18px rgba(var(--ink-rgb), 0.06),
+    0 3px 10px -2px rgba(var(--ink-rgb), 0.06),
+    0 14px 38px -12px rgba(var(--ink-rgb), 0.10);
+}
+/* On dark, `--ink-rgb` is near-white, so the rule above would glow instead of
+   shade. Black shadow plus the glass hairline, which is what every other raised
+   thing in the dark theme is edged with. */
+html[data-theme="dark"] .composer,
+html[data-theme="dark"] .composer-menu {
+  box-shadow:
+    var(--glass-edge),
+    0 0 16px rgba(0, 0, 0, 0.5),
+    0 2px 10px -2px rgba(0, 0, 0, 0.55),
+    0 12px 34px -12px rgba(0, 0, 0, 0.7);
+}
+html[data-theme="dark"] .composer:focus-within {
+  box-shadow:
+    var(--glass-edge),
+    0 0 20px rgba(0, 0, 0, 0.55),
+    0 3px 12px -2px rgba(0, 0, 0, 0.6),
+    0 16px 42px -14px rgba(0, 0, 0, 0.78);
+}
+
 .row-hover {
   border-radius: 8px;
   transition: background .12s;
@@ -298,6 +358,25 @@ code, pre, kbd, samp {
 .chip--success { background: rgba(21, 181, 171, 0.14); color: var(--cyan-text); }
 .chip--warn { background: rgba(200, 162, 74, 0.16); color: #8a6d1f; }
 .chip--danger { background: rgba(224, 86, 75, 0.14); color: #c0392b; }
+
+/* A reference inside a draft — the composer's `@` badge.
+   NOT `.chip`: this one sits INSIDE a sentence, so it keeps the sentence's
+   size and case rather than the uppercase mono of a status pill, and its box
+   stays on the text baseline so a line of prose with three of them in it does
+   not grow taller than one without. It is built in the DOM rather than
+   rendered (see components/ledger/Composer.tsx), which is why it is a class
+   here and not a component. */
+.mention {
+  display: inline;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border-radius: 6px;
+  background: rgba(86, 84, 230, 0.12);
+  color: var(--indigo);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: default;
+}
 
 /* Composer-style focusable surface. */
 .field {
@@ -609,6 +688,50 @@ select:disabled { opacity: .55; cursor: not-allowed; }
   .list-row-enter { animation: none; }
 }
 
+/* ── The command palette ──────────────────────────────────────────────────
+   ⌘K, and the box it opens (`shell/CommandPalette.tsx`).
+
+   It arrives from ABOVE — down 8px into place — because that is where it is on
+   the screen, and a panel that rises would cross the space it is about to
+   occupy. The scale is 0.985 and not 0.9: this is a box appearing, not a box
+   zooming, and anything more legible than "barely" reads as a bounce on the
+   third open of the day.
+
+   The out phase is the same keyframes played BACKWARDS at two thirds the
+   duration. Dismissal wants to feel over before you have finished deciding, and
+   one pair of keyframes for both directions is one pair that cannot drift.
+   `forwards` holds the last frame for the beat between the animation ending and
+   React unmounting the tree.
+
+   `palette-rows-in` runs on the RESULT LIST, keyed by the query it is showing,
+   so a new set of matches fades up as one block. Per-row stagger is deliberately
+   NOT used here: `.list-row-enter` is for a list arriving once, and replaying it
+   under a cursor that is still typing is a list that never settles. */
+@keyframes palette-veil-in {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes palette-panel-in {
+  from { opacity: 0; transform: translate3d(0, -8px, 0) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes palette-rows-in {
+  from { opacity: 0; transform: translate3d(0, 4px, 0); }
+  to   { opacity: 1; transform: none; }
+}
+.palette-veil { animation: palette-veil-in 140ms ease-out both; }
+.palette-panel { animation: palette-panel-in 200ms cubic-bezier(0.22, 0.61, 0.36, 1) both; }
+.palette-veil--out { animation: palette-veil-in 120ms ease-in reverse forwards; }
+.palette-panel--out { animation: palette-panel-in 120ms ease-in reverse forwards; }
+.palette-rows { animation: palette-rows-in 160ms cubic-bezier(0.22, 0.61, 0.36, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .palette-veil, .palette-panel, .palette-rows { animation: none; }
+  /* The out phase still has to END invisible — it is what holds the panel out of
+     sight for the beat before it unmounts — so it keeps its keyframes and loses
+     only the time it took. */
+  .palette-veil--out, .palette-panel--out { animation-duration: 1ms; }
+}
+
 /* ── A row you click anywhere ─────────────────────────────────────────────
    The row's one act covers the whole row, so there is no button to aim at. The
    link itself stays wrapped around the TITLE — that is the accessible name, and
@@ -703,6 +826,31 @@ select:disabled { opacity: .55; cursor: not-allowed; }
   border-top: none;
 }
 
+/* Columns that hold, for a table whose cells carry sentences.
+   With auto layout a `<colgroup>` is only a suggestion: one long memo or one
+   long supplier name demands its width and pushes the last column off the right
+   edge. Fixed layout makes the colgroup binding, so the overrun becomes an
+   ellipsis instead — which is the honest failure.
+
+   NOT called `.fixed`: Tailwind's utility of that name is `position: fixed`, and
+   a table given both would be pulled out of flow, collapsing its wrapper to
+   nothing. Namespace any class that shares a word with a utility. */
+.tbl--fixed { table-layout: fixed; }
+
+/* A header that stays while the figures scroll past it.
+   Opt-in (`Table sticky`), because it only earns its keep on a long list: the
+   header is what says which column a number is in, and on a two-hundred-row
+   journal that answer is otherwise off the top of the screen. It sticks to the
+   PAGE's scroll container, so it needs a ground of its own — a transparent
+   header would let the rows read through it. */
+.tbl--sticky thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  box-shadow: inset 0 -1px 0 var(--rule);
+}
+
 /* A wide table on a narrow screen scrolls INSIDE its panel rather than pushing
    the page sideways — a horizontal scrollbar on <body> moves the sidebar. */
 .tbl-scroll {
@@ -711,6 +859,15 @@ select:disabled { opacity: .55; cursor: not-allowed; }
      the first and last column's hover wash into a square. */
   border-radius: inherit;
 }
+
+/* …except under a sticky header. `overflow-x: auto` makes an element a scroll
+   container in BOTH axes, and a sticky header inside one sticks to that box —
+   which never scrolls vertically, so it never sticks to anything. `clip` bounds
+   the overflow identically without creating a scroll container, which lets the
+   header stick to the PAGE. Safe only with fixed layout (`cols`), where the
+   columns are bound and there is nothing to scroll sideways to. Declared after
+   `.tbl-scroll`, since it wins on order rather than on weight. */
+.tbl-scroll--clipped { overflow-x: clip; }
 
 /* Money that is NEGATIVE in a context where negative means bad news — an
    overdue balance, a loss. Never applied automatically: on a balance sheet a

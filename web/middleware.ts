@@ -14,15 +14,29 @@ import { SOLO } from "@/lib/ledger/mode";
 // before their first page loads.
 const isSignInPage = createRouteMatcher(["/signin"]);
 
-// An invitation link is, by definition, opened by somebody who may have no
-// account yet, so it must render signed out. It reveals only the ledger's label
-// and the role being offered (`convex/invites.ts:preview`).
-const isPublicPage = createRouteMatcher(["/join(.*)"]);
+// Pages that must render SIGNED OUT, because they are opened by somebody who
+// may not have an account yet:
+//
+//   /join           an invitation link, by definition sent to a stranger. It
+//                   reveals only the organization's name and the role offered.
+//   /oauth/consent  where an MCP client sends somebody to approve a connection.
+//                   Bouncing it through the middleware would strip the request,
+//                   and it already renders its own "sign in first" that carries
+//                   the whole thing through — see the page.
+//   /               the front page. Signed in it is still a junction and still
+//                   redirects; signed out it is the only thing a visitor sees,
+//                   and sending them to /signin instead would mean this product
+//                   has no front door at all.
+const isPublicPage = createRouteMatcher(["/", "/join(.*)", "/oauth/consent"]);
 
 // The screens that only exist because there are accounts. In SOLO mode they
 // have no backend behind them, so they are sent to the front door rather than
 // left to render a sign-in form that can never succeed.
-const isAccountsOnlyPage = createRouteMatcher(["/signin", "/connect", "/join(.*)"]);
+//
+// `/new` is deliberately NOT one of them: opening a set of books is the same
+// act in both shapes, and solo mode reaches Ledger for it through the route
+// handler that holds its key.
+const isAccountsOnlyPage = createRouteMatcher(["/signin", "/join(.*)", "/oauth/consent"]);
 
 const accountsMiddleware = convexAuthNextjsMiddleware(
   async (request, { convexAuth }) => {
@@ -38,10 +52,13 @@ const accountsMiddleware = convexAuthNextjsMiddleware(
 
     if (isSignInPage(request)) {
       // Already signed in ⇒ there is nothing to do on /signin, unless it is
-      // carrying a `next` — somebody midway through an invitation.
+      // carrying a `next` — somebody midway through an invitation or an OAuth
+      // consent. Same encoding trap as above: `next` usually has a query of its
+      // own, so it cannot go through `.pathname`.
       if (authed) {
         const next = request.nextUrl.searchParams.get("next");
-        return nextjsMiddlewareRedirect(request, next?.startsWith("/") ? next : "/");
+        const safe = next?.startsWith("/") && !next.startsWith("//") ? next : "/";
+        return NextResponse.redirect(new URL(safe, request.url));
       }
       return;
     }
@@ -51,10 +68,17 @@ const accountsMiddleware = convexAuthNextjsMiddleware(
       // asked for rather than on the switcher. Only the PATH — an absolute URL
       // here would make the sign-in page an open redirect.
       const next = request.nextUrl.pathname + request.nextUrl.search;
-      return nextjsMiddlewareRedirect(
-        request,
-        next === "/" ? "/signin" : `/signin?next=${encodeURIComponent(next)}`,
-      );
+      if (next === "/") return nextjsMiddlewareRedirect(request, "/signin");
+
+      // NOT `nextjsMiddlewareRedirect` for this one. It does `url.pathname =
+      // <what you pass>`, and assigning a string containing `?` to `.pathname`
+      // percent-encodes it — so `/signin?next=…` becomes the literal path
+      // `/signin%3Fnext=…`, which is a 404 with the original query still
+      // hanging off the end. The URL is built here instead.
+      const target = request.nextUrl.clone();
+      target.pathname = "/signin";
+      target.search = `?next=${encodeURIComponent(next)}`;
+      return NextResponse.redirect(target);
     }
   },
   { convexUrl: process.env.NEXT_PUBLIC_CONVEX_URL },

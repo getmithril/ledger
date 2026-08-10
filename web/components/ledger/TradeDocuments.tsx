@@ -14,7 +14,7 @@
 // two things this component takes.
 
 import { useState } from "react";
-import { useConnection, useEntityId, useLedger, qs } from "@/lib/ledger/client";
+import { useOrganization, useEntityId, useLedger, qs } from "@/lib/ledger/client";
 import { api, href } from "@/lib/ledger/paths";
 import type { Page as PageEnvelope, TradeDocument } from "@/lib/ledger/types";
 import { day, money, overdueBy, today } from "@/lib/ledger/format";
@@ -55,7 +55,7 @@ export function TradeDocuments({
   emptyHint: string;
 }) {
   const entityId = useEntityId();
-  const connection = useConnection();
+  const organization = useOrganization();
   const [filter, setFilter] = useState<string | undefined>(undefined);
 
   // The three filters are not the same KIND of parameter — two are booleans
@@ -71,7 +71,7 @@ export function TradeDocuments({
 
   const result = useLedger<TradeList>(entityId ? api(entityId, `/${kind}${query}`) : null);
   const now = today();
-  const scope = connection && entityId ? { connectionId: connection._id, entityId } : null;
+  const scope = organization && entityId ? { organizationId: organization.id, entityId } : null;
 
   return (
     <Page

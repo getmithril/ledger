@@ -6,7 +6,7 @@ import { hashApiKey, keyPrefix, newApiKey, newId } from "../lib/ids";
 import { FX_SCALE, normalizeCurrency } from "../lib/money";
 import { arr, asObject, num, optNum, optStr, rejectUnknown, str } from "../lib/request";
 import { audit } from "../model/audit";
-import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
+import { loadEntity, requireCapability, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
 import { pageOf, readLimit } from "../model/paginate";
 import { auditOut } from "../model/serialize";
 import type { OpInput } from "./types";
@@ -118,11 +118,18 @@ export async function listAuditLog(ctx: ReadCtx, input: OpInput) {
 /**
  * Bootstrap: create an organization and its first API key.
  *
- * Deliberately unauthenticated, and deliberately the only such endpoint. There
- * is no user model, no OAuth dance and no console to click through — an agent
- * that has been pointed at a Ledger deployment can provision itself in one
- * call and start booking. In a deployment where that is not wanted, set
- * LEDGER_SIGNUP_TOKEN and the call requires it.
+ * Deliberately unauthenticated, and deliberately the only such endpoint: an
+ * agent pointed at a Ledger deployment can provision itself in one call and
+ * start booking, with no console to click through. In a deployment where that
+ * is not wanted, set LEDGER_SIGNUP_TOKEN and the call requires it.
+ *
+ * IT CREATES A USER TOO — a machine principal with a name and no address,
+ * owner of the organization it just made, and the person the returned key acts
+ * as. There is no such thing here as a key that belongs to an organization
+ * rather than to somebody in it, and carving out an exception for this one
+ * route would mean every permission check downstream had to handle a caller
+ * with no role. It cannot sign in, because it has no address and no password;
+ * it does not need to. A human joins later by invitation, like anybody else.
  */
 export async function bootstrapOrganization(ctx: WriteCtx, input: OpInput) {
   const body = asObject(input.body);
@@ -136,12 +143,23 @@ export async function bootstrapOrganization(ctx: WriteCtx, input: OpInput) {
     createdAt: ctx.now,
   });
 
+  const keyName = optStr(body, "key_name") ?? "Initial key";
+
+  const userId = await ctx.db.insert("users", { name: keyName });
+  await ctx.db.insert("members", {
+    organizationId,
+    userId,
+    role: "owner",
+    createdAt: ctx.now,
+  });
+
   const key = newApiKey("live");
   const keyPublicId = newId("apiKey");
   await ctx.db.insert("apiKeys", {
     publicId: keyPublicId,
     organizationId,
-    name: optStr(body, "key_name") ?? "Initial key",
+    userId,
+    name: keyName,
     keyHash: await hashApiKey(key),
     prefix: keyPrefix(key),
     scopes: ["admin", "write", "read"],
@@ -174,7 +192,7 @@ export async function bootstrapOrganization(ctx: WriteCtx, input: OpInput) {
 export async function createApiKey(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "admin");
   const body = asObject(input.body);
-  rejectUnknown(body, ["name", "scopes"], "POST /v1/api-keys");
+  rejectUnknown(body, ["name", "scopes", "expires_in"], "POST /v1/api-keys");
 
   const scopes = body.scopes === undefined ? ["read", "write"] : arr(body, "scopes", { min: 1, max: 3 });
   for (const s of scopes) {
@@ -183,23 +201,54 @@ export async function createApiKey(ctx: WriteCtx, input: OpInput) {
     }
   }
 
+  // Seconds rather than a timestamp, because the caller wants "for the next
+  // hour" and computing an absolute time from that is the one step where a
+  // clock skew between them and this deployment turns into a key that was born
+  // expired.
+  //
+  // The ceiling is a year: past that it is a permanent key wearing a date, and
+  // saying so is more useful than quietly accepting it. Omitting the field
+  // still means a key that lives until it is revoked.
+  const MAX_EXPIRES_IN = 365 * 24 * 60 * 60;
+  let expiresAt: number | undefined;
+  if (body.expires_in !== undefined) {
+    const seconds = body.expires_in;
+    if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 60 || seconds > MAX_EXPIRES_IN) {
+      fail("invalid_field", "`expires_in` must be a whole number of seconds between 60 and 31536000.", {
+        field: "expires_in",
+        hint: "It is a lifetime, not a timestamp — 3600 is an hour. Leave it out for a key that lives until it is revoked.",
+      });
+    }
+    expiresAt = ctx.now + seconds * 1000;
+  }
+
   const key = newApiKey("live");
   const publicId = newId("apiKey");
   await ctx.db.insert("apiKeys", {
     publicId,
     organizationId: ctx.auth.organizationId,
+    // The new key acts as whoever the calling key acts as, and there is no way
+    // to ask for anybody else. A key is an actor, so minting one for a third
+    // party would be creating an actor whose behaviour is attributed to them —
+    // the audit trail would name a person who never touched it. An admin who
+    // wants an agent running at a bookkeeper's level invites the agent as its
+    // own member instead.
+    userId: ctx.auth.userId,
     name: str(body, "name", { max: 200 }),
     keyHash: await hashApiKey(key),
     prefix: keyPrefix(key),
     scopes: scopes as string[],
     createdAt: ctx.now,
+    expiresAt,
   });
 
   await audit(ctx, {
     action: "api_key.create",
     resourceType: "api_key",
     resourceId: publicId,
-    summary: `Created API key "${body.name}" with scopes ${(scopes as string[]).join(", ")}.`,
+    summary:
+      `Created API key "${body.name}" with scopes ${(scopes as string[]).join(", ")}` +
+      (expiresAt ? `, expiring ${new Date(expiresAt).toISOString()}.` : "."),
   });
 
   return {
@@ -208,16 +257,24 @@ export async function createApiKey(ctx: WriteCtx, input: OpInput) {
     name: body.name,
     scopes,
     api_key: key,
+    expires_at: expiresAt ? new Date(expiresAt).toISOString() : null,
     warning: "Shown once only.",
   };
 }
 
 export async function listApiKeys(ctx: ReadCtx, _input: OpInput) {
   requireScope(ctx, "admin");
-  const rows = await ctx.db
-    .query("apiKeys")
-    .withIndex("by_org", (q) => q.eq("organizationId", ctx.auth.organizationId))
-    .collect();
+  // Seeing every key in the organization is the `keys.manage` act; minting your
+  // own is not. Somebody without it still sees their own keys below.
+  const all = ctx.auth.capabilities.includes("keys.manage");
+
+  const rows = (
+    await ctx.db
+      .query("apiKeys")
+      .withIndex("by_org", (q) => q.eq("organizationId", ctx.auth.organizationId))
+      .collect()
+  ).filter((k) => all || k.userId === ctx.auth.userId);
+
   return {
     data: rows.map((k) => ({
       id: k.publicId,
@@ -228,6 +285,11 @@ export async function listApiKeys(ctx: ReadCtx, _input: OpInput) {
       created_at: new Date(k.createdAt).toISOString(),
       last_used_at: k.lastUsedAt ? new Date(k.lastUsedAt).toISOString() : null,
       revoked: Boolean(k.revokedAt),
+      expires_at: k.expiresAt ? new Date(k.expiresAt).toISOString() : null,
+      // Computed rather than left to the reader: a list of keys is read to find
+      // the one still working, and comparing a dozen timestamps against now is
+      // the reader's job only if this does not do it.
+      expired: k.expiresAt !== undefined && k.expiresAt <= ctx.now,
     })),
   };
 }
@@ -246,6 +308,11 @@ export async function revokeApiKey(ctx: WriteCtx, input: OpInput) {
       hint: "Create a replacement key first, then revoke this one with the new key.",
     });
   }
+  // Revoking your OWN key is always allowed — somebody who suspects a leak must
+  // never have to find an admin first. Revoking anybody else's is the
+  // `keys.manage` act.
+  if (row.userId !== ctx.auth.userId) requireCapability(ctx, "keys.manage");
+
   await ctx.db.patch(row._id, { revokedAt: ctx.now });
   await audit(ctx, {
     action: "api_key.revoke",

@@ -189,9 +189,12 @@ if (apiKey) {
 
 // ── 3. The screen ─────────────────────────────────────────────────────────────
 
-if (existsSync(webEnv) && !existingWebEnv.LEDGER_URL) {
+// The KEY is what decides the mode (`web/next.config.mjs`), so it is what this
+// checks: a `web/.env.local` without one is configured for the accounts shape,
+// where each person's key is minted at sign-up instead.
+if (existsSync(webEnv) && !existingWebEnv.LEDGER_API_KEY) {
   fail(
-    "web/.env.local exists but has no LEDGER_URL, so it is configured for accounts mode.",
+    "web/.env.local exists but has no LEDGER_API_KEY, so it is configured for accounts mode.",
     "That is the team shape and this script sets up the solo one. See web/README.md.",
   );
 }

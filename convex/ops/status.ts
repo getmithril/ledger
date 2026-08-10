@@ -1,42 +1,47 @@
-// Agent working memory: status, to-dos, and entity.md.
+// Agent working memory: the carry-over briefing and entity.md.
 //
 // These endpoints hold no accounting data and they are the ones that make the
 // rest of the API usable by something that forgets everything between runs.
 //
 // The design comes from watching a filesystem-backed version of this in
-// production. Two lessons carried over, and one was deliberately dropped.
+// production. What carried over is that a fresh session must be able to ask ONE
+// question — "where does this stand" — and get both halves of the answer: the
+// prose that explains, and the list of what is outstanding.
 //
-// Carried over #1 — status and to-dos belong to ONE call. They are always
-// written together (the reason a to-do opened is the reason the work stopped,
-// and that reason belongs in the summary), and splitting them into two
-// endpoints produced sessions that updated one and not the other, leaving a
-// summary that claimed work was blocked with nothing recorded as owed, or a
-// list of asks with no explanation. `PUT /status` takes both.
+// It still does. What changed is who owns the second half. This endpoint used
+// to take the summary and a flat list of client to-dos in one call, because
+// both were rewritten wholesale at the end of a session and updating one
+// without the other left a summary claiming work was blocked with nothing
+// recorded as owed. To-dos are now THREADS (`ops/threads.ts`), and a thread is
+// not rewritten at the end of a session — it is spoken in, during the work, by
+// either side. That dissolves the coupling that made one call the right shape,
+// so `PUT /status` writes the summary and nothing else, and `GET /status` reads
+// the open threads back alongside it. The one-question property is unchanged;
+// only the write split.
 //
-// Carried over #2 — to-dos are for the CLIENT only. The agent's own next steps
-// go in the summary; they are not a person's task list. Mixing them produced
-// to-do lists nobody could act on, and a portal that showed the client "post
-// the depreciation entry" as if it were their job.
-//
-// Dropped — the file-and-git model underneath it. Status was a status.json the
-// agent rewrote wholesale and committed; a to-do that changed state meant
-// re-serializing the entire document, and two sessions touching one company
-// raced. Here a to-do is a row with an id, `PUT /status` patches what it is
-// given and leaves the rest alone, and concurrent writers do not clobber each
-// other's rows.
+// Dropped, and still dropped — the file-and-git model underneath all this.
+// Status was a status.json the agent rewrote wholesale and committed, so two
+// sessions touching one company raced. Here every piece is a row.
 
-import type { Doc, Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
-import { assertDate } from "../lib/dates";
-import { newId } from "../lib/ids";
-import { arr, asObject, bool, enumOf, optStr, rejectUnknown, str } from "../lib/request";
+import { asObject, optStr, rejectUnknown, str } from "../lib/request";
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
-import { todoOut } from "../model/serialize";
+import { threadOut } from "../model/serialize";
+import { openThreads } from "./threads";
 import type { OpInput } from "./types";
 
 // ------------------------------------------------------------------- status
 
+/**
+ * Where this engagement stands, in one read.
+ *
+ * The call the API tells a fresh session to make first, so it answers both
+ * halves at once: the briefing somebody wrote, and every conversation still
+ * open — with `waiting_on` saying which of them are the reader's problem. The
+ * threads come back whole rather than as ids, because a session that has to
+ * make a second call to find out what it is blocked on will sometimes not.
+ */
 export async function getStatus(ctx: ReadCtx, input: OpInput) {
   requireScope(ctx, "read");
   const entity = await loadEntity(ctx, input.params.entityId);
@@ -46,20 +51,13 @@ export async function getStatus(ctx: ReadCtx, input: OpInput) {
     .withIndex("by_entity", (q) => q.eq("entityId", entity._id))
     .unique();
 
-  const all = await ctx.db
-    .query("entityTodos")
-    .withIndex("by_entity", (q) => q.eq("entityId", entity._id))
-    .collect();
-
-  const includeResolved = input.query.include_resolved === "true";
-  const todos = all
-    .filter((t) => includeResolved || t.status === "open")
-    .sort((a, b) => {
-      const rank = { high: 0, normal: 1, low: 2 } as const;
-      const pa = rank[a.priority ?? "normal"];
-      const pb = rank[b.priority ?? "normal"];
-      return pa - pb || a.createdDate.localeCompare(b.createdDate);
-    });
+  const open = await openThreads(ctx, entity._id);
+  const resolved = (
+    await ctx.db
+      .query("threads")
+      .withIndex("by_entity_status", (q) => q.eq("entityId", entity._id).eq("status", "resolved"))
+      .collect()
+  ).length;
 
   return {
     object: "status",
@@ -67,33 +65,31 @@ export async function getStatus(ctx: ReadCtx, input: OpInput) {
     summary: status?.summary ?? "",
     updated_at: status ? new Date(status.updatedAt).toISOString() : null,
     updated_by: status?.updatedBy ?? null,
-    todos: todos.map(todoOut),
+    threads: open.map(threadOut),
     counts: {
-      open: all.filter((t) => t.status === "open").length,
-      resolved: all.filter((t) => t.status === "resolved").length,
+      open: open.length,
+      resolved,
+      // The split that matters, and the one a to-do list could not express:
+      // what the client owes, and what the firm owes. A session reads the
+      // second number to find its own queue.
+      waiting_on_client: open.filter((t) => t.waitingOn === "client").length,
+      waiting_on_firm: open.filter((t) => t.waitingOn === "firm").length,
     },
   };
 }
 
-const STATUS_FIELDS = ["summary", "todos", "resolve", "cancel", "replace_todos"] as const;
-const TODO_FIELDS = [
-  "id", "description", "status", "category", "priority", "due_date",
-  "related_type", "related_id", "resolution_note",
-] as const;
+const STATUS_FIELDS = ["summary"] as const;
 
 /**
- * The one write. Takes the carry-over summary and any to-do changes together,
- * so a session ends with a single call that leaves the next one oriented.
+ * Write the carry-over briefing.
  *
- *   { "summary": "...",
- *     "todos": [ {"description": "Send the Q1 bank statements"},          // new
- *                {"id": "todo_x", "status": "resolved"} ],                // update
- *     "resolve": ["todo_y"] }                                             // shorthand
+ *   { "summary": "Q1 booked through 2025-03-31. MWST computed, not filed — …" }
  *
- * A to-do without an `id` is created. One with an `id` is patched. Nothing is
- * deleted implicitly — `replace_todos: true` is available but has to be asked
- * for, because a partial rewrite silently dropping a client's outstanding
- * request is the failure mode that matters here.
+ * The summary is PROSE and it is for the next session, not for the client: what
+ * was done, what is half done, what to pick up first. Anything you need FROM
+ * somebody is a thread, and threads are how you ask for it — so a summary that
+ * reads like a task list is a sign the asks have not been written down where
+ * the other side can see them.
  */
 export async function updateStatus(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "write");
@@ -101,120 +97,29 @@ export async function updateStatus(ctx: WriteCtx, input: OpInput) {
   const body = asObject(input.body);
   rejectUnknown(body, STATUS_FIELDS, "PUT /v1/entities/{entity}/status");
 
-  if (body.summary === undefined && body.todos === undefined && body.resolve === undefined && body.cancel === undefined) {
-    fail("invalid_request", "Nothing to update.", {
+  if (body.summary === undefined) {
+    fail("missing_field", "Nothing to update.", {
+      field: "summary",
       hint:
-        "Send `summary` (the carry-over briefing), `todos` (to create or update client requests), " +
-        "or `resolve`/`cancel` with to-do ids.",
+        "Send `summary` — the carry-over briefing. To raise something with the client, or to close " +
+        "something already raised, use POST /v1/entities/{entity}/threads and its messages instead.",
     });
   }
 
-  const changes: string[] = [];
-
-  // --- summary
-  if (body.summary !== undefined) {
-    const summary = str(body, "summary", { max: 20_000 });
-    const existing = await ctx.db
-      .query("entityStatus")
-      .withIndex("by_entity", (q) => q.eq("entityId", entity._id))
-      .unique();
-    if (existing) {
-      await ctx.db.patch(existing._id, { summary, updatedAt: ctx.now, updatedBy: ctx.actor });
-    } else {
-      await ctx.db.insert("entityStatus", {
-        entityId: entity._id,
-        summary,
-        updatedAt: ctx.now,
-        updatedBy: ctx.actor,
-      });
-    }
-    changes.push("summary");
-  }
-
-  // --- explicit full replacement, opt-in only
-  const created: string[] = [];
-  const updated: string[] = [];
-  if (body.replace_todos === true) {
-    const existing = await ctx.db
-      .query("entityTodos")
-      .withIndex("by_entity_status", (q) => q.eq("entityId", entity._id).eq("status", "open"))
-      .collect();
-    const keepIds = new Set(
-      (Array.isArray(body.todos) ? body.todos : [])
-        .map((t) => (t && typeof t === "object" ? (t as Record<string, unknown>).id : undefined))
-        .filter((x): x is string => typeof x === "string"),
-    );
-    for (const t of existing) {
-      if (!keepIds.has(t.publicId)) {
-        await ctx.db.patch(t._id, {
-          status: "cancelled",
-          resolutionNote: "Removed by a full status replacement.",
-          updatedAt: ctx.now,
-        });
-      }
-    }
-  }
-
-  // --- to-dos
-  if (body.todos !== undefined) {
-    const raw = arr(body, "todos", { max: 200 });
-    for (let i = 0; i < raw.length; i++) {
-      const t = asObject(raw[i], `\`todos[${i}]\``);
-      rejectUnknown(t, TODO_FIELDS, `todos[${i}]`);
-
-      const id = optStr(t, "id");
-      if (id) {
-        const todo = await loadTodo(ctx, entity._id, id, `todos[${i}].id`);
-        const patch: Record<string, unknown> = { updatedAt: ctx.now };
-        if (t.description !== undefined) patch.description = str(t, "description", { max: 2000 });
-        if (t.category !== undefined) patch.category = optStr(t, "category");
-        if (t.priority !== undefined) patch.priority = enumOf(t, "priority", ["low", "normal", "high"] as const);
-        if (t.due_date !== undefined) patch.dueDate = t.due_date ? assertDate(t.due_date, `todos[${i}].due_date`) : undefined;
-        if (t.resolution_note !== undefined) patch.resolutionNote = optStr(t, "resolution_note", { max: 2000 });
-        if (t.status !== undefined) {
-          const status = enumOf(t, "status", ["open", "resolved", "cancelled"] as const);
-          patch.status = status;
-          patch.resolvedDate = status === "open" ? undefined : ctx.today;
-        }
-        await ctx.db.patch(todo._id, patch);
-        updated.push(todo.publicId);
-      } else {
-        const publicId = newId("todo");
-        await ctx.db.insert("entityTodos", {
-          publicId,
-          entityId: entity._id,
-          description: str(t, "description", { max: 2000 }),
-          status: enumOf(t, "status", ["open", "resolved", "cancelled"] as const, "open"),
-          category: optStr(t, "category"),
-          priority: t.priority !== undefined ? enumOf(t, "priority", ["low", "normal", "high"] as const) : "normal",
-          dueDate: t.due_date ? assertDate(t.due_date, `todos[${i}].due_date`) : undefined,
-          relatedType: optStr(t, "related_type"),
-          relatedId: optStr(t, "related_id"),
-          createdDate: ctx.today,
-          createdAt: ctx.now,
-          updatedAt: ctx.now,
-        });
-        created.push(publicId);
-      }
-    }
-    if (created.length) changes.push(`${created.length} to-do(s) opened`);
-    if (updated.length) changes.push(`${updated.length} to-do(s) updated`);
-  }
-
-  // --- shorthands
-  for (const [field, status] of [["resolve", "resolved"], ["cancel", "cancelled"]] as const) {
-    if (body[field] === undefined) continue;
-    const ids = arr(body, field, { max: 200 });
-    for (let i = 0; i < ids.length; i++) {
-      const ref = ids[i];
-      if (typeof ref !== "string") {
-        fail("invalid_field", `\`${field}[${i}]\` must be a to-do id.`, { field: `${field}[${i}]` });
-      }
-      const todo = await loadTodo(ctx, entity._id, ref, `${field}[${i}]`);
-      await ctx.db.patch(todo._id, { status, resolvedDate: ctx.today, updatedAt: ctx.now });
-      updated.push(todo.publicId);
-    }
-    changes.push(`${ids.length} to-do(s) ${status}`);
+  const summary = str(body, "summary", { max: 20_000 });
+  const existing = await ctx.db
+    .query("entityStatus")
+    .withIndex("by_entity", (q) => q.eq("entityId", entity._id))
+    .unique();
+  if (existing) {
+    await ctx.db.patch(existing._id, { summary, updatedAt: ctx.now, updatedBy: ctx.actor });
+  } else {
+    await ctx.db.insert("entityStatus", {
+      entityId: entity._id,
+      summary,
+      updatedAt: ctx.now,
+      updatedBy: ctx.actor,
+    });
   }
 
   await audit(ctx, {
@@ -222,30 +127,10 @@ export async function updateStatus(ctx: WriteCtx, input: OpInput) {
     action: "status.update",
     resourceType: "status",
     resourceId: entity.publicId,
-    summary: `Status updated: ${changes.join(", ") || "no change"}.`,
+    summary: "Carry-over summary rewritten.",
   });
 
-  const result = await getStatus(ctx, input);
-  return { ...(result as object), changed: { created, updated, fields: changes } };
-}
-
-async function loadTodo(
-  ctx: ReadCtx,
-  entityId: Id<"entities">,
-  ref: string,
-  field: string,
-): Promise<Doc<"entityTodos">> {
-  const row = await ctx.db
-    .query("entityTodos")
-    .withIndex("by_public_id", (q) => q.eq("publicId", ref))
-    .unique();
-  if (!row || row.entityId !== entityId) {
-    fail("not_found", `No to-do "${ref}" on this entity.`, {
-      field,
-      hint: "Omit `id` to create a new to-do instead of updating one.",
-    });
-  }
-  return row;
+  return await getStatus(ctx, input);
 }
 
 // ---------------------------------------------------------------- entity.md
@@ -439,5 +324,3 @@ export async function listEntityDocVersions(ctx: ReadCtx, input: OpInput) {
     })),
   };
 }
-
-export { bool as _bool };

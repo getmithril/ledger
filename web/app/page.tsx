@@ -3,10 +3,11 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "convex/react";
-import { api } from "@/convex/_generated/api";
-import { CHOOSE, CONNECT } from "@/lib/ledger/paths";
+import { api } from "@ledger/_generated/api";
+import { CHOOSE, NEW } from "@/lib/ledger/paths";
 import { SOLO } from "@/lib/ledger/mode";
 import { LedgerMark } from "@/components/LedgerMark";
+import { Landing } from "@/components/Landing";
 
 /**
  * The front door, which is only ever a decision about where to send somebody.
@@ -36,15 +37,26 @@ function SoloHome() {
 
 function AccountsHome() {
   const router = useRouter();
-  const connections = useQuery(api.connections.mine, {});
+  // Signed out, this address is the front page rather than a junction — which
+  // is why `/` is public in `middleware.ts`. Signed in it goes back to being a
+  // decision about where to send somebody, and nothing marketing-shaped is
+  // rendered.
+  const me = useQuery(api.users.me, {});
+  const organizations = useQuery(api.organizations.mine, me ? {} : "skip");
 
   useEffect(() => {
-    if (connections === undefined) return;
+    if (!me || organizations === undefined) return;
     // `replace`, not `push`: this page is a junction and must not sit in the
     // history, or Back from the app lands here and bounces forward again.
-    router.replace(connections.length === 0 ? CONNECT : CHOOSE);
-  }, [connections, router]);
+    //
+    // Nobody to connect to and nothing to choose from ⇒ the first thing a new
+    // account sees is the form that opens its books. The organization behind
+    // them is opened by that form's submit and is never mentioned.
+    router.replace(organizations.length === 0 ? `${NEW}?first=1` : CHOOSE);
+  }, [me, organizations, router]);
 
+  if (me === undefined) return <Held />;
+  if (me === null) return <Landing />;
   return <Held />;
 }
 

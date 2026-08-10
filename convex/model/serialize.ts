@@ -339,20 +339,105 @@ export function bankTransactionOut(t: Doc<"bankTransactions">) {
   };
 }
 
-export function todoOut(t: Doc<"entityTodos">) {
+/** A thread without its messages — what a list returns. `last_message` is the
+ *  preview carried on the row, so a list of forty threads is one read. */
+export function threadOut(t: Doc<"threads">) {
   return {
     id: t.publicId,
-    object: "todo",
-    description: t.description,
+    object: "thread",
+    subject: t.subject,
     status: t.status,
+    /** Whose move it is. The field to filter a work queue on, for either side. */
+    waiting_on: t.waitingOn,
     category: t.category,
     priority: t.priority,
     due_date: t.dueDate,
     related: t.relatedType ? { type: t.relatedType, id: t.relatedId } : undefined,
+    message_count: t.messageCount,
+    last_message: {
+      author: t.lastAuthor,
+      preview: t.lastMessagePreview,
+      at: new Date(t.lastMessageAt).toISOString(),
+    },
     created_date: t.createdDate,
     resolved_date: t.resolvedDate,
     resolution_note: t.resolutionNote,
   };
+}
+
+export function threadMessageOut(m: Doc<"threadMessages">) {
+  return {
+    id: m.publicId,
+    object: "thread_message",
+    author: m.author,
+    author_name: m.authorName,
+    body: m.body,
+    documents: m.documents?.length ? m.documents : undefined,
+    created_date: m.createdDate,
+    created_at: new Date(m.createdAt).toISOString(),
+  };
+}
+
+/** A session in a list: what it was asked and how it came out, and nothing that
+ *  would make a list of fifty of them a page of transcripts. */
+export function agentSessionOut(s: Doc<"agentSessions">) {
+  return {
+    id: s.publicId,
+    object: "agent_session",
+    title: s.title,
+    status: s.status,
+    /** Present on every row so a list can show what came back without a second
+     *  call, and truncated for the same reason `threads` denormalizes a
+     *  preview: a list that ships whole answers is not a list. */
+    answer_preview: s.answer ? preview(s.answer) : undefined,
+    error: s.error,
+    cost_usd: s.costUsd,
+    opened_by: s.openedBy,
+    created_date: s.createdDate,
+    created_at: new Date(s.createdAt).toISOString(),
+    /** When anything about this session last changed. On a session that is
+     *  still `running` it is how long ago somebody last touched it — which is
+     *  what tells a caller apart a turn in flight from one that was dropped by
+     *  whatever was carrying it. */
+    updated_at: new Date(s.updatedAt).toISOString(),
+    finished_at: s.finishedAt ? new Date(s.finishedAt).toISOString() : undefined,
+  };
+}
+
+/** One session in full. The prompt and the transcript are here and only here —
+ *  they are why somebody opened the session rather than reading the list. */
+export function agentSessionDetailOut(s: Doc<"agentSessions">) {
+  return {
+    ...agentSessionOut(s),
+    prompt: s.prompt,
+    /** A question recorded here and not yet put to the agent host. Whoever is
+     *  driving the session sends this and clears it in the same PATCH; anybody
+     *  else reading it is looking at a turn that has not left the building. */
+    pending_prompt: s.pendingPrompt,
+    /** Every file this session has been handed, across all its turns. */
+    documents: s.documents,
+    /** The files belonging to `pending_prompt` — this turn's, not the
+     *  conversation's. What the driver has to give the agent host, and what it
+     *  clears once it has. */
+    pending_documents: s.pendingDocuments,
+    answer: s.answer,
+    transcript: s.transcript?.map((t) => ({
+      role: t.role,
+      text: t.text,
+      is_error: t.isError,
+      at: t.at,
+    })),
+    /** The conversation on the agent host, for a caller that can still reach it
+     *  — to poll a run that had not finished, or to open it where it lives. */
+    agent: s.agentChatId || s.agentRunId ? { chat_id: s.agentChatId, run_id: s.agentRunId } : undefined,
+  };
+}
+
+const PREVIEW_MAX = 240;
+
+function preview(body: string): string {
+  const flat = body.replace(/\s+/g, " ").trim();
+  return flat.length > PREVIEW_MAX ? `${flat.slice(0, PREVIEW_MAX - 1)}…` : flat;
 }
 
 export function documentOut(d: Doc<"documents">, entityPublicId: string) {

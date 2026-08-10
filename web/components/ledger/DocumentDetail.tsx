@@ -15,6 +15,28 @@ import type { DocumentLine, JournalEntry } from "@/lib/ledger/types";
 import { day, money, percent } from "@/lib/ledger/format";
 import { Table, Td, Th, Tr } from "./Table";
 
+/**
+ * A document, and — when there is one — the file it came from beside it.
+ *
+ * The split is at `xl` and not sooner. Below that the pane would be 300px wide,
+ * which is not a document viewer, and it would take those 300px off a table of
+ * lines that needs them more; so the two stack and the file is the last block
+ * on the page.
+ *
+ * `items-stretch` is the default and is load-bearing: the right cell has to be
+ * as tall as the left column for the pane inside it to have any distance to
+ * stick over. See `Attachments.tsx`.
+ */
+export function WithAttachments({ aside, children }: { aside: ReactNode; children: ReactNode }) {
+  if (!aside) return <div className="flex flex-col gap-6">{children}</div>;
+  return (
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(380px,44%)]">
+      <div className="flex flex-col gap-6 min-w-0">{children}</div>
+      {aside}
+    </div>
+  );
+}
+
 /** The header block: a definition list of the facts about the document. Two
  *  columns on wide screens, one on narrow, because these are pairs and pairs
  *  read badly when the label and value drift apart. */

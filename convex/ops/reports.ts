@@ -766,10 +766,12 @@ export async function overview(ctx: ReadCtx, input: OpInput) {
       .withIndex("by_entity_status", (q) => q.eq("entityId", entity._id).eq("status", "unmatched"))
       .collect()
   ).length;
-  const openTodos = await ctx.db
-    .query("entityTodos")
+  const openThreadRows = await ctx.db
+    .query("threads")
     .withIndex("by_entity_status", (q) => q.eq("entityId", entity._id).eq("status", "open"))
     .collect();
+  const waitingOnClient = openThreadRows.filter((t) => t.waitingOn === "client").length;
+  const waitingOnFirm = openThreadRows.filter((t) => t.waitingOn === "firm").length;
   const status = await ctx.db
     .query("entityStatus")
     .withIndex("by_entity", (q) => q.eq("entityId", entity._id))
@@ -804,7 +806,10 @@ export async function overview(ctx: ReadCtx, input: OpInput) {
   if (suspenseBalance) {
     attention.push(`${formatMinor(suspenseBalance, entity.functionalCurrency)} sitting in suspense/uncategorized accounts.`);
   }
-  if (openTodos.length) attention.push(`${openTodos.length} open request(s) with the client.`);
+  // Both directions, because the second one is the reader's own backlog and it
+  // is the one a briefing tends to leave out.
+  if (waitingOnClient) attention.push(`${waitingOnClient} thread(s) waiting on the client.`);
+  if (waitingOnFirm) attention.push(`${waitingOnFirm} thread(s) the client has answered and nobody has picked up.`);
   if (!entity.taxRegistered && pack.taxSystem === "vat") {
     attention.push("Entity is not marked as tax-registered — VAT postings will still compute but no return is due.");
   }
@@ -831,12 +836,17 @@ export async function overview(ctx: ReadCtx, input: OpInput) {
       unmatched_bank_transactions: unmatchedBank,
       uncategorized_balance: suspenseBalance,
       overdue_invoices: overdueInvoices.length,
-      open_client_todos: openTodos.length,
+      open_threads: openThreadRows.length,
+      waiting_on_client: waitingOnClient,
+      waiting_on_firm: waitingOnFirm,
     },
     attention,
     status_summary: status?.summary ?? null,
     next_steps: [
-      `GET /v1/entities/${entity.publicId}/status — read the carry-over briefing before doing anything`,
+      `GET /v1/entities/${entity.publicId}/status — the carry-over briefing and every open thread, before doing anything`,
+      ...(waitingOnFirm
+        ? [`GET /v1/entities/${entity.publicId}/threads?waiting_on=firm — ${waitingOnFirm} the client has already answered`]
+        : []),
       `GET /v1/entities/${entity.publicId}/entity-doc — context and learnings about this company`,
       unmatchedBank
         ? `GET /v1/entities/${entity.publicId}/bank-transactions?status=unmatched — classify the bank feed`

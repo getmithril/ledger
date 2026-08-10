@@ -23,7 +23,7 @@ import { arr, asObject, enumOf, num, optStr, rejectUnknown, str } from "../lib/r
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
 import { requireRate } from "../model/fx";
-import { pageOf, readLimit } from "../model/paginate";
+import { matches, pageOf, readLimit } from "../model/paginate";
 import { postEntry, reverseEntry, type PostingLine } from "../model/posting";
 import { requireRole, resolveAccount, resolveParty } from "../model/resolve";
 import { journalEntryOut, paymentOut } from "../model/serialize";
@@ -405,6 +405,7 @@ export async function listPayments(ctx: ReadCtx, input: OpInput) {
   if (q.from) rows = rows.filter((p) => p.date >= assertDate(q.from, "from"));
   if (q.to) rows = rows.filter((p) => p.date <= assertDate(q.to, "to"));
   if (q.unapplied === "true") rows = rows.filter((p) => p.unappliedAmount > 0 && p.status === "posted");
+  if (q.search) rows = rows.filter((p) => matches(q.search, p.partyName, p.reference, p.memo));
 
   const page = pageOf(rows, readLimit(q), q.cursor, (r) => r.publicId);
   return { data: page.data.map(paymentOut), page: page.page };

@@ -1,15 +1,23 @@
 "use client";
 
-import { useConnection, useEntityId, useLedger } from "@/lib/ledger/client";
+import { useOrganization, useEntityId, useLedger } from "@/lib/ledger/client";
 import { api, href } from "@/lib/ledger/paths";
 import type { JournalEntry, LedgerDocument, TradeDocument } from "@/lib/ledger/types";
 import { day, money, overdueBy, today } from "@/lib/ledger/format";
 import { Page } from "@/components/shell/Page";
 import type { PhosphorIcon } from "@/components/shell/sections";
+import { Attachments } from "./Attachments";
 import { Loaded } from "./Loaded";
 import { OverdueChip, StatusChip } from "./Status";
 import { TableSkeleton } from "./Table";
-import { BackLink, DocumentLines, Fact, Facts, PostedEntry } from "./DocumentDetail";
+import {
+  BackLink,
+  DocumentLines,
+  Fact,
+  Facts,
+  PostedEntry,
+  WithAttachments,
+} from "./DocumentDetail";
 
 /** `GET /invoices/:id` and `GET /bills/:id` return the document plus the entry
  *  it posted and any evidence attached to it. */
@@ -34,15 +42,20 @@ export function TradeDocumentDetail({
   backLabel: string;
 }) {
   const entityId = useEntityId();
-  const connection = useConnection();
+  const organization = useOrganization();
   const result = useLedger<TradeDocumentFull>(
     entityId ? api(entityId, `/${kind}/${docId}`) : null,
   );
-  const scope = connection && entityId ? { connectionId: connection._id, entityId } : null;
+  const scope = organization && entityId ? { organizationId: organization.id, entityId } : null;
   const now = today();
+  // Two columns, so the page has to be wide enough for both. Decided from the
+  // response rather than fixed, because a document with nothing attached is one
+  // column and would otherwise be a column of figures adrift in white space.
+  const attached = result.data?.documents ?? [];
 
   return (
     <Page
+      width={attached.length > 0 ? "wide" : "column"}
       title={result.data ? result.data.number : "…"}
       icon={icon}
       description={
@@ -69,7 +82,13 @@ export function TradeDocumentDetail({
 
       <Loaded result={result} skeleton={<TableSkeleton cols={6} />}>
         {(doc) => (
-          <div className="flex flex-col gap-6">
+          <WithAttachments
+            aside={
+              doc.documents && doc.documents.length > 0 ? (
+                <Attachments files={doc.documents} scope={scope} />
+              ) : null
+            }
+          >
             <Facts>
               <Fact label={partyLabel}>{(doc.customer ?? doc.vendor)?.name}</Fact>
               <Fact label="Issued">{day(doc.issue_date)}</Fact>
@@ -118,25 +137,7 @@ export function TradeDocumentDetail({
                 This is still a draft, so it has not posted to the ledger yet.
               </p>
             )}
-
-            {doc.documents && doc.documents.length > 0 && (
-              <section>
-                <h2 className="eyebrow mb-2">Attached</h2>
-                <ul className="surface list-none m-0 p-0">
-                  {doc.documents.map((file, i) => (
-                    <li
-                      key={file.id}
-                      className="list-row-enter flex items-center gap-3 px-4 py-2.5 border-t border-[var(--rule)] first:border-t-0 text-[13px]"
-                      style={{ ["--row-i" as string]: i }}
-                    >
-                      <span className="min-w-0 flex-1 truncate">{file.name}</span>
-                      <span className="text-[11px] text-[var(--steel)]">{file.mime_type}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-          </div>
+          </WithAttachments>
         )}
       </Loaded>
     </Page>

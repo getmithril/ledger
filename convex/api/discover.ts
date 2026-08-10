@@ -19,9 +19,18 @@ export async function discover(_ctx: ReadCtx, _input: OpInput) {
       path: r.path,
       summary: r.summary,
       scope: r.scope,
+      // Whether this reads or writes, which is NOT the same question as whether
+      // the method is GET. `GET .../credentials/{id}/secret` is a mutation: it
+      // stamps `last_used_at` and writes an audit row. A client deciding what is
+      // safe to run without asking, from the method alone, would mark the one
+      // call that reveals a client's token as a harmless read.
+      kind: r.kind,
       query_params: r.params,
       body: r.body,
       hint: r.hint,
+      // Bytes rather than JSON, in one direction or the other. A caller needs to
+      // know before it tries to parse the response.
+      binary: r.binary,
     });
     groups.set(r.group, list);
   }

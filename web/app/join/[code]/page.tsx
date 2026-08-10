@@ -3,11 +3,11 @@
 import { use, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useAction, useQuery } from "convex/react";
-import { api } from "@/convex/_generated/api";
+import { useMutation, useQuery } from "convex/react";
+import { api } from "@ledger/_generated/api";
 import { LedgerMark } from "@/components/LedgerMark";
 import { CHOOSE, SIGN_IN, joinHref } from "@/lib/ledger/paths";
-import { ROLE_META } from "@/convex/lib/access";
+import { ROLE_META } from "@ledger/lib/permissions";
 import { errorMessage } from "@/lib/ledger/errors";
 import { SOLO } from "@/lib/ledger/mode";
 import { AccountsOnly } from "@/components/AccountsOnly";
@@ -35,8 +35,8 @@ function Join({ params }: { params: Promise<{ code: string }> }) {
   const { code } = use(params);
   const router = useRouter();
   const me = useQuery(api.users.me, {});
-  const invite = useQuery(api.invites.preview, { code });
-  const redeem = useAction(api.invites.redeem);
+  const invite = useQuery(api.invitations.preview, { code });
+  const redeem = useMutation(api.invitations.accept);
 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -56,22 +56,21 @@ function Join({ params }: { params: Promise<{ code: string }> }) {
 
   if (invite === undefined) return <Frame>{null}</Frame>;
 
-  if (invite.state !== "open") {
-    const copy = {
-      unknown: "That invitation link isn't valid.",
-      used: "That invitation has already been used.",
-      expired: "That invitation has expired.",
-    }[invite.state];
+  // One null for every reason a code is worth nothing — unknown, withdrawn,
+  // already used, expired. Told apart on the server and deliberately not out
+  // here: an unredeemable code that says WHY is a code that answers questions
+  // for whoever found it.
+  if (invite === null) {
     return (
-      <Frame title="Nothing to accept" blurb={copy}>
-        <p className="subtle text-center m-0">Ask whoever sent it for a new link.</p>
+      <Frame title="Nothing to accept" blurb="That invitation link isn't valid any more.">
+        <p className="subtle text-center m-0">Ask whoever sent it for a new one.</p>
       </Frame>
     );
   }
 
   return (
     <Frame
-      title={`Join ${invite.name}`}
+      title={`Join ${invite.organization ?? "these books"}`}
       blurb={`You've been invited as a ${ROLE_META[invite.role].label.toLowerCase()}.`}
     >
       <div className="card p-5">

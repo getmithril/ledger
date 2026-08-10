@@ -128,9 +128,11 @@ sees it — and the UI reads the same public API you just called with `curl`.
 > does not stop you. For a team, use the accounts shape —
 > [`web/README.md`](web/README.md).
 
-`LEDGER_URL` is read when the server starts and is what decides the mode, so
-`npm run dev` restarts itself when you edit `.env.local`, and a production build
-bakes it in.
+`LEDGER_API_KEY` is read when the server starts and is what decides the mode —
+the key and not the URL, because a Ledger key *is* an organization: a deployment
+holding one is serving one person's books, and a deployment holding none opens
+one per person as they sign up. `npm run dev` restarts itself when you edit
+`.env.local`; a production build bakes it in.
 
 That is the installation. To check it end to end, back in the Ledger checkout
 rather than `web/`:
@@ -141,6 +143,24 @@ npm test                  # unit tests over the pure layers, no deployment neede
 npm run e2e               # full US + Swiss bookkeeping cycles over real HTTP
 npm run typecheck
 ```
+
+### Every day after that
+
+`npm run setup` is the first run — it bootstraps an organization and writes the
+env. Afterwards, from the Ledger checkout:
+
+```bash
+npm run dev
+```
+
+One terminal for the whole stack: the engine, the UI, and — if `web/` is running
+the accounts shape — that app's own Convex deployment as well. Which processes
+those are is derived from `web/.env.local` rather than asked. Ctrl-C stops them
+together, and if one dies the others follow, because a half-running stack fails
+somewhere that has nothing to do with what broke.
+
+`npm run dev:engine` is the API on its own, for when the UI is not what you are
+working on.
 
 ## Past your own machine
 
@@ -286,27 +306,74 @@ guidance.
 
 ## Agent working memory
 
-Three endpoints hold no accounting data and are what make the rest usable by
+These endpoints hold no accounting data and are what make the rest usable by
 something that forgets everything between runs.
 
-`GET|PUT /v1/entities/{entity}/status` — the carry-over briefing and the list of
-what the client still owes you, written together in one call. They are always
-written together because the reason a to-do opened is the reason the work
-stopped, and splitting them produces sessions that update one and not the other.
-To-dos are **client-facing only**; your own next steps belong in the summary.
+`GET /v1/entities/{entity}/status` — the first call of a session. One read
+answers both halves of "where does this stand": the carry-over briefing somebody
+wrote, and every open **thread**, with `counts.waiting_on_firm` telling you how
+many the client has already answered and nobody has picked up.
+
+`PUT /v1/entities/{entity}/status` writes the summary, and only the summary —
+prose for the next session, not for the client.
 
 ```json
 PUT /v1/entities/ent_x/status
+{ "summary": "Q1 booked through 2025-03-31. MWST computed but not filed — waiting on the March statement." }
+```
+
+## Talking to the client
+
+A **thread** is a conversation, and it is where anything you need FROM somebody
+lives. Write it like an email: one message with everything in it, and the client
+answers once.
+
+```json
+POST /v1/entities/ent_x/threads
 {
-  "summary": "Q1 booked through 2025-03-31. MWST return computed but not filed — waiting on the March statement.",
-  "todos": [{ "description": "Bitte den Kontoauszug März 2025 senden.", "category": "document", "priority": "high" }],
-  "resolve": ["todo_abc"]
+  "subject": "März 2025 — Kontoauszug und eine Rückfrage",
+  "body": "Zwei Dinge für den Abschluss März:\n1. Den Kontoauszug März 2025.\n2. Was war die Zahlung von CHF 1'250 am 14.03.?",
+  "category": "document",
+  "priority": "high",
+  "due_date": "2025-04-15"
 }
 ```
 
-A to-do without an `id` is created; one with an `id` is patched. Nothing is
-removed implicitly — dropping a client's outstanding request by accident is the
-failure mode that matters, so `replace_todos: true` has to be asked for.
+The client replies in the same thread, with documents attached to the message,
+and closes it when it is done:
+
+```json
+POST /v1/entities/ent_x/threads/thr_abc/messages
+{ "author": "client", "body": "Auszug im Anhang. Die 1'250 waren die Jahresprämie Helvetia.",
+  "documents": ["doc_9f3"], "resolve": true }
+```
+
+This replaced a flat list of to-dos, one row per ask. That model was too **fine**
+— a fiduciary asks two things in one breath, and splitting them made the client
+answer twice something they thought of once — and one-**directional**, with no
+shape at all for a client who has a question. What it got right, and what the
+thread keeps, is that something has to carry outstanding-ness: a thread opens,
+is waited on by one side or the other, and resolves.
+
+`waiting_on` is the field to build a queue from, and it says more than to-dos
+could: `client` is a chase, `firm` is work on your own desk. Posting a message
+hands the thread to the other side unless you say otherwise — set
+`waiting_on: "client"` on your own reply for "let me check and come back."
+
+**Few threads, big messages.** Four asks belong in one message, not four
+threads — four threads is four things for the client to track and four places to
+reply. Opening a second thread while one is still waiting on them is refused,
+and the error carries the id of the one to post into; `separate_topic: true`
+overrides it for something that genuinely runs on its own track. The client is
+never blocked from starting a thread.
+
+Messages are append-only — no edit, no delete — because this is the record of
+what was actually asked and actually answered.
+
+`author` is a claim by the caller rather than an identity this API verifies:
+Ledger has no user model, a key belongs to an organization, and the app in front
+of it is what knows whether a person is the fiduciary or the company. The audit
+log records which key wrote each message.
 
 `GET|PUT /v1/entities/{entity}/entity-doc` — `entity.md`, the durable narrative
 context and accumulated learnings about the company. Replace it, append to it,
@@ -374,6 +441,41 @@ does not read it. The agent already reads a weird invoice layout better than a
 fixed pipeline would, and an engine that quietly guesses a vendor and an amount
 writes wrong books convincingly. The `extraction` column on the schema is the
 seam for a tool that does this later; nothing in the ledger fills it.
+
+## Credentials
+
+The books are rarely the company's first, and the history is usually in
+something else — bexio, a payroll tool, a bank portal. Whoever does the
+onboarding needs to get in there once, which means somebody has to hold that
+token:
+
+```bash
+curl -X POST "$LEDGER/v1/entities/$E/credentials" \
+  -H "Authorization: Bearer $ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"provider":"bexio","secret":"eyJ0eXAi…","metadata":{"company_id":"77"}}'
+
+curl "$LEDGER/v1/entities/$E/credentials/cred_9f3a…/secret" -H "Authorization: Bearer $ADMIN_KEY"
+```
+
+It sits against the entity it is about, and the permissions are the point:
+
+- **`read` sees that it exists** — provider, name, a `…8f2a` tail, when it was
+  last used. That is what a screen needs to say "bexio · connected".
+- **`admin` reads the value.** Nothing less, which matters because `read` and
+  `write` are the scopes on every key handed to a person or an agent for
+  day-to-day bookkeeping.
+- **Every reveal is audited.** `GET .../secret` is the one GET in this API that
+  runs as a mutation: it stamps `last_used_at` and writes a `credential.reveal`
+  row naming the key that did it. Look for that action in the audit log to see
+  who has read a client's token.
+- **Deletion is hard.** A revoked row still holding the string is a liability
+  pretending to be a record.
+
+**This is storage, not integration.** Nothing in this codebase calls bexio or
+anybody else — no sync, no schedule, no webhook. The ledger keeps a string and
+hands it back to an authorized caller; what happens next happens in the agent.
+That is what keeps this a bookkeeping API rather than a connector platform with
+someone else's uptime in its dependency graph.
 
 ## Testing
 
@@ -449,7 +551,10 @@ their role implies, so "read only" is enforced by this API rather than by a
 hidden button. See [`web/README.md`](web/README.md) for the full picture,
 including which half of the access model is enforced where.
 
-Read-only for now: every report and record, no write forms yet.
+Mostly read-only for now: every report and record, and no forms for booking. The
+exception is **Messages** — the threads above, read and replied to on screen
+with documents attached, which is the one place the person whose books these are
+is talked to rather than shown figures.
 
 ## Not built yet
 
@@ -459,7 +564,8 @@ Read-only for now: every report and record, no write forms yet.
 - **Document extraction.** Storing and serving files is done; reading them is
   the caller's job by design (see Evidence above).
 - **Bank connections.** Statement lines are imported by the caller; there is no
-  bank or Stripe connector, and no sync to trigger.
+  bank or Stripe connector, and no sync to trigger. Credentials (above) are a
+  place to keep somebody's token, not a thing that goes and uses it.
 - **Recurring invoices, invoice delivery, payment reminders.** A raised invoice
   is posted, not sent.
 - **Inventory, payroll, fixed-asset schedules.** The accounts and roles exist;

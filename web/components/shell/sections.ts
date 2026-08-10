@@ -10,6 +10,7 @@ import {
   ArrowsDownUp,
   Bank,
   ChartLineUp,
+  ChatsCircle,
   ClockCounterClockwise,
   CreditCard,
   Files,
@@ -20,6 +21,7 @@ import {
   Percent,
   Receipt,
   Scales,
+  Sparkle,
   TreeStructure,
   Users,
   type Icon as PhosphorIcon,
@@ -27,6 +29,8 @@ import {
 
 export type Section =
   | "overview"
+  | "sessions"
+  | "messages"
   | "invoices"
   | "bills"
   | "payments"
@@ -50,6 +54,14 @@ export type Section =
 
 export const SECTION_ICONS: Record<Section, PhosphorIcon> = {
   overview: Gauge,
+  // A spark rather than a robot. What the row leads to is work being done on
+  // these books, and the reader cares which books moved — not what kind of
+  // thing moved them.
+  sessions: Sparkle,
+  // The only section that is a conversation rather than a record — two
+  // overlapping bubbles, because a thread has two sides and the mark should
+  // say so before the label does.
+  messages: ChatsCircle,
   invoices: Receipt,
   bills: Files,
   payments: HandCoins,

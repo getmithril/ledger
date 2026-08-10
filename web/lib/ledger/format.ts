@@ -155,3 +155,12 @@ export function humanize(value: string | undefined): string {
 export function count(n: number, singular: string, plural = `${singular}s`): string {
   return `${n} ${n === 1 ? singular : plural}`;
 }
+
+/** Bytes, as a person reads them. Binary units would be more accurate and less
+ *  useful — nobody checks a receipt's size in KiB. */
+export function fileSize(bytes: number | undefined): string {
+  if (bytes === undefined) return "—";
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} KB`;
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}

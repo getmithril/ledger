@@ -18,7 +18,9 @@ export function Page({
   /** Reading width. The default column suits prose and forms; `full` is for a
    *  screen that IS a table — a general ledger, a trial balance — where the
    *  column leaves twelve columns of figures cramped between two empty
-   *  gutters. */
+   *  gutters. `wide` is for the screens that hold TWO columns of their own: a
+   *  document beside the file it came from, where the reading measure has to be
+   *  paid for twice. */
   width = "column",
   children,
 }: {
@@ -27,14 +29,14 @@ export function Page({
   icon?: PhosphorIcon;
   iconColor?: string;
   actions?: ReactNode;
-  width?: "column" | "full";
+  width?: "column" | "wide" | "full";
   children: ReactNode;
 }) {
+  const measure =
+    width === "full" ? "max-w-none" : width === "wide" ? "max-w-[1400px]" : "max-w-[1040px]";
   return (
     <div className="flex-1 min-h-0 overflow-y-auto">
-      <div
-        className={`mx-auto w-full px-8 py-7 ${width === "full" ? "max-w-none" : "max-w-[1040px]"}`}
-      >
+      <div className={`mx-auto w-full px-8 py-7 ${measure}`}>
         <div className="flex items-start gap-3 mb-7">
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2">

@@ -286,6 +286,117 @@ export type LedgerDocument = {
   uploaded_by?: string;
 };
 
+/** The two sides of a conversation. Not "user" and "agent": the firm may be a
+ *  person on a given day, and the client is a company rather than an account.
+ *  In this app the reader is always the CLIENT.
+ *
+ *  `Side`, not `Party` — that word is already taken above by a customer/vendor
+ *  record, and two meanings for it in one file is how the wrong one gets
+ *  imported. */
+export type Side = "client" | "firm";
+
+/** One conversation, about one topic.
+ *
+ *  The only record in this API addressed TO the reader rather than describing
+ *  their books. `waiting_on` is the field the UI is built around: `client` is
+ *  something they owe, `firm` is something they have already answered and are
+ *  waiting on. A list returns this without `messages`; `GET .../threads/{id}`
+ *  returns the same shape with them. */
+export type Thread = {
+  id: string;
+  object: "thread";
+  subject: string;
+  status: "open" | "resolved";
+  waiting_on: Side;
+  /** The bookkeeper's own word for it — "document", "answer", "approval". Free
+   *  text on the wire, so it is rendered humanized rather than mapped. */
+  category?: string;
+  priority?: "low" | "normal" | "high";
+  due_date?: Day;
+  related?: { type: string; id?: string };
+  message_count: number;
+  /** Denormalized onto the row so a list of threads is one request. */
+  last_message: { author: Side; preview: string; at: string };
+  created_date: Day;
+  resolved_date?: Day;
+  resolution_note?: string;
+  /** Only on `GET .../threads/{id}`, oldest first. */
+  messages?: ThreadMessage[];
+};
+
+export type ThreadMessage = {
+  id: string;
+  object: "thread_message";
+  author: Side;
+  author_name?: string;
+  body: string;
+  /** Public document ids that came with this turn. The files themselves are on
+   *  `/documents` — this only records which message brought them. */
+  documents?: string[];
+  created_date: Day;
+  created_at: string;
+};
+
+/**
+ * A session of agent work — one question put to whoever keeps these books, and
+ * what came back.
+ *
+ * `running` covers "still working" and "we stopped waiting", which are the same
+ * thing to a screen: something is out there and the answer is not here yet.
+ * `expired` is the deadline passing with nothing back — the run may even still
+ * be going, so it is deliberately not `failed`.
+ */
+export type AgentSessionStatus = "running" | "completed" | "failed" | "expired";
+
+export type AgentSession = {
+  id: string;
+  object: "agent_session";
+  title: string;
+  status: AgentSessionStatus;
+  /** Enough of the answer to recognise the session in a list. The whole of it
+   *  is `answer`, on the detail response only. */
+  answer_preview?: string;
+  error?: string;
+  cost_usd?: number;
+  opened_by: string;
+  created_date: Day;
+  created_at: string;
+  finished_at?: string;
+};
+
+/** `GET /v1/entities/{id}/sessions/{id}` — the same row with what it is FOR. */
+export type AgentSessionDetail = AgentSession & {
+  prompt: string;
+  /** A question recorded but not yet put to the agent host. Only the
+   *  deployment's own driver acts on it — for a screen it is the difference
+   *  between "asked" and "being worked on", and both read as working. */
+  pending_prompt?: string;
+  answer?: string;
+  /** Every turn, oldest first. Absent until the run finishes. */
+  transcript?: Array<{ role: string; text: string; is_error?: boolean; at: string }>;
+  /** Where it lives on the agent host. Nothing in this app can do anything
+   *  with these; the screen shows nothing from them. */
+  agent?: { chat_id?: string; run_id?: string };
+};
+
+/** `GET /v1/entities/{id}/status` — the carry-over briefing and every open
+ *  thread, in one response, because that is the first call of a session and a
+ *  second one to find out what is outstanding would sometimes not happen. */
+export type EntityStatus = {
+  object: "status";
+  entity: string;
+  summary: string;
+  updated_at: string | null;
+  updated_by: string | null;
+  threads: Thread[];
+  counts: {
+    open: number;
+    resolved: number;
+    waiting_on_client: number;
+    waiting_on_firm: number;
+  };
+};
+
 export type AuditEvent = {
   id: string;
   object: "audit_event";
@@ -334,7 +445,11 @@ export type Overview = {
     unmatched_bank_transactions: number;
     uncategorized_balance: Minor;
     overdue_invoices: number;
-    open_client_todos: number;
+    open_threads: number;
+    /** What the reader owes, and what they are owed. The badge counts the
+     *  first — a thread the firm is sitting on is not the client's to chase. */
+    waiting_on_client: number;
+    waiting_on_firm: number;
   };
   /** Plain sentences, already written. Rendered verbatim — Ledger decides what
    *  is worth flagging, and a second opinion computed here would drift. */

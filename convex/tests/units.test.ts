@@ -22,6 +22,20 @@ import {
 import { settleAcrossCurrencies, settlementIsImplausible } from "../model/fx";
 import { addDays, daysBetween, endOfMonth, quarterKey, resolveRange, taxPeriodKey, taxPeriodRange } from "../lib/dates";
 import { LedgerError } from "../lib/errors";
+import {
+  assignableRoles,
+  can,
+  capabilitiesForKey,
+  CAPABILITIES,
+  CAPABILITY_META,
+  isAllowlistedOperator,
+  mayReachEntity,
+  ORGANIZATION_ROLES,
+  permissionsFor,
+  RESTRICTED_TO_ADMIN,
+  ROLE_META,
+  type PermissionOverrides,
+} from "../lib/permissions";
 import { CH } from "../jurisdictions/ch";
 import { US } from "../jurisdictions/us";
 import { getJurisdiction, listJurisdictions } from "../jurisdictions";
@@ -484,6 +498,20 @@ describe("new routes are wired like the rest", () => {
     expect((get as { route: { op: string } }).route.op).toBe("getDocument");
   });
 
+  it("a follow-up is a POST onto the session, not onto the collection", () => {
+    // The two POSTs under `/sessions` are one segment apart, and the wrong one
+    // winning would turn every follow-up into a brand new session.
+    const ask = matchRoute("POST", "/v1/entities/ent_a/sessions/ses_b/messages");
+    expect((ask as { route: { op: string } }).route.op).toBe("askAgentSession");
+    expect((ask as { params: Record<string, string> }).params).toMatchObject({
+      entityId: "ent_a",
+      sessionId: "ses_b",
+    });
+
+    const open = matchRoute("POST", "/v1/entities/ent_a/sessions");
+    expect((open as { route: { op: string } }).route.op).toBe("openAgentSession");
+  });
+
   it("dimension routes resolve", () => {
     expect((matchRoute("GET", "/v1/entities/ent_a/dimensions") as { route: { op: string } }).route.op).toBe(
       "listDimensions",
@@ -853,5 +881,114 @@ describe("the money-unit boundary", () => {
     // @ts-expect-error and the reverse does not hold either
     const alsoWrong: DocMinor = base;
     expect([wrong, alsoWrong]).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------- permissions
+
+describe("permissions", () => {
+  it("gives owner and admin everything, whatever the overrides say", () => {
+    const stripped = { owner: [], admin: [], bookkeeper: [], viewer: [] } as PermissionOverrides;
+    expect(permissionsFor("owner", stripped).size).toBe(CAPABILITIES.length);
+    expect(permissionsFor("admin", stripped).size).toBe(CAPABILITIES.length);
+  });
+
+  it("keeps a viewer to reading by default", () => {
+    expect([...permissionsFor("viewer")]).toEqual(["books.read"]);
+    expect(can("viewer", "books.write")).toBe(false);
+  });
+
+  it("lets a bookkeeper keep books but not run the organization", () => {
+    expect(can("bookkeeper", "books.write")).toBe(true);
+    expect(can("bookkeeper", "periods.close")).toBe(true);
+    expect(can("bookkeeper", "tax.file")).toBe(true);
+    expect(can("bookkeeper", "members.manage")).toBe(false);
+    expect(can("bookkeeper", "keys.manage")).toBe(false);
+    expect(can("bookkeeper", "credentials.manage")).toBe(false);
+  });
+
+  it("honours an override that widens a lower role", () => {
+    expect(can("viewer", "books.write")).toBe(false);
+    expect(can("viewer", "books.write", { viewer: ["books.read", "books.write"] })).toBe(true);
+  });
+
+  it("refuses to hand a restricted capability to a lower role", () => {
+    // The escalation path this list exists to close: an admin who grants
+    // `members.manage` to viewers has made every viewer an admin.
+    for (const restricted of RESTRICTED_TO_ADMIN) {
+      expect(can("viewer", restricted, { viewer: [...CAPABILITIES] })).toBe(false);
+      expect(can("bookkeeper", restricted, { bookkeeper: [...CAPABILITIES] })).toBe(false);
+    }
+  });
+
+  it("drops a capability the build no longer has", () => {
+    // Removing a capability must be safe: a stored override naming a dead one
+    // loses it rather than throwing on every request that reads permissions.
+    const withGhost = { viewer: ["books.read", "agents.summon"] };
+    expect([...permissionsFor("viewer", withGhost)]).toEqual(["books.read"]);
+  });
+
+  it("stops a privilege ladder when assigning roles", () => {
+    expect(assignableRoles("owner")).toContain("owner");
+    expect(assignableRoles("admin")).not.toContain("owner");
+    expect(assignableRoles("bookkeeper")).toEqual([]);
+    expect(assignableRoles("viewer")).toEqual([]);
+  });
+
+  it("treats a key's scope as a ceiling and never as a grant", () => {
+    // An admin-scoped key held by a bookkeeper is still a bookkeeper.
+    const key = capabilitiesForKey("bookkeeper", ["admin"]);
+    expect(key.has("books.write")).toBe(true);
+    expect(key.has("members.manage")).toBe(false);
+    expect(key.has("keys.manage")).toBe(false);
+  });
+
+  it("narrows an admin's own key to the scope it was minted at", () => {
+    const readOnly = capabilitiesForKey("admin", ["read"]);
+    expect([...readOnly]).toEqual(["books.read"]);
+
+    const write = capabilitiesForKey("admin", ["write"]);
+    expect(write.has("books.write")).toBe(true);
+    expect(write.has("credentials.manage")).toBe(false);
+
+    const full = capabilitiesForKey("admin", ["admin"]);
+    expect(full.size).toBe(CAPABILITIES.length);
+  });
+
+  it("distinguishes 'every entity' from 'no entity'", () => {
+    // The distinction that keeps a half-finished onboarding from meaning
+    // "everything": undefined is the default, an empty array is a decision.
+    expect(mayReachEntity("bookkeeper", undefined, "ent_a")).toBe(true);
+    expect(mayReachEntity("bookkeeper", [], "ent_a")).toBe(false);
+    expect(mayReachEntity("bookkeeper", ["ent_b"], "ent_a")).toBe(false);
+    expect(mayReachEntity("bookkeeper", ["ent_a"], "ent_a")).toBe(true);
+  });
+
+  it("lets an owner and an admin reach books their row does not name", () => {
+    // Honest rather than permissive: they hold `members.manage` and could widen
+    // their own row, so a lock here would be one whose key is a click away.
+    expect(mayReachEntity("owner", [], "ent_a")).toBe(true);
+    expect(mayReachEntity("admin", ["ent_b"], "ent_a")).toBe(true);
+  });
+
+  it("matches an operator allowlist by address or whole domain", () => {
+    expect(isAllowlistedOperator("max@getmithril.com", "@getmithril.com")).toBe(true);
+    expect(isAllowlistedOperator("max@getmithril.com", "max@getmithril.com")).toBe(true);
+    expect(isAllowlistedOperator("max@elsewhere.com", "@getmithril.com")).toBe(false);
+    expect(isAllowlistedOperator("max@getmithril.com", undefined)).toBe(false);
+    expect(isAllowlistedOperator(null, "@getmithril.com")).toBe(false);
+  });
+
+  it("keeps every capability and role described", () => {
+    // The UI and the OAuth consent screen both render these. A capability with
+    // no label ships as a blank row that nobody can decide about.
+    for (const c of CAPABILITIES) {
+      expect(CAPABILITY_META[c]?.label?.length).toBeGreaterThan(0);
+      expect(CAPABILITY_META[c]?.hint?.length).toBeGreaterThan(0);
+    }
+    for (const r of ORGANIZATION_ROLES) {
+      expect(ROLE_META[r]?.label?.length).toBeGreaterThan(0);
+      expect(ROLE_META[r]?.blurb?.length).toBeGreaterThan(0);
+    }
   });
 });

@@ -6,6 +6,7 @@
 // hand, and a per-route registration cannot see it.
 
 import { httpRouter } from "convex/server";
+import { auth } from "./auth";
 import { ConvexError } from "convex/values";
 import { httpAction } from "./_generated/server";
 import { internal } from "./_generated/api";
@@ -15,6 +16,7 @@ import { hashApiKey, hashPayload } from "./lib/ids";
 import { rejectUnknownQuery } from "./lib/request";
 import { acceptedQueryParams, allowedMethods, matchRoute, suggestRoutes } from "./api/routes";
 import type { Envelope } from "./dispatch";
+import * as MCP from "./mcp";
 
 const JSON_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
@@ -35,7 +37,7 @@ function errorResponse(body: LedgerErrorBody, status: number): Response {
 }
 
 const STATUS_BY_CODE: Record<string, number> = {
-  unauthorized: 401, invalid_api_key: 401, forbidden: 403,
+  unauthorized: 401, invalid_api_key: 401, expired_api_key: 401, forbidden: 403,
   not_found: 404, entity_not_found: 404, account_not_found: 404,
   party_not_found: 404, tax_code_not_found: 404,
   conflict: 409, idempotency_conflict: 409, account_ambiguous: 409,
@@ -107,6 +109,7 @@ const handler = httpAction(async (ctx, request) => {
     }
     const resolved = await ctx.runQuery(internal.dispatch.resolveApiKey, {
       keyHash: await hashApiKey(token),
+      now: Date.now(),
     });
     if (!resolved) {
       return errorResponse(
@@ -118,11 +121,26 @@ const handler = httpAction(async (ctx, request) => {
         401,
       );
     }
+    if ("expired" in resolved) {
+      return errorResponse(
+        {
+          code: "expired_api_key",
+          message: `That API key expired at ${resolved.expiredAt}.`,
+          hint: "Short-lived keys are meant to be replaced rather than renewed. Mint another with POST /v1/api-keys.",
+          details: { expired_at: resolved.expiredAt },
+        },
+        401,
+      );
+    }
     auth = {
       organizationId: resolved.organizationId,
       apiKeyPublicId: resolved.apiKeyPublicId,
       apiKeyName: resolved.apiKeyName,
       scopes: resolved.scopes,
+      userId: resolved.userId,
+      role: resolved.role,
+      capabilities: resolved.capabilities,
+      entityIds: resolved.entityIds,
     };
   }
 
@@ -427,7 +445,310 @@ function extractEnvelope(e: unknown): Envelope | null {
   return null;
 }
 
+// ---------------------------------------------------------------- oauth + mcp
+
+/** Where the app lives. The consent screen is a page there, because that is
+ *  where the session cookie is and where a person is already signed in. */
+function siteUrl(): string {
+  return (process.env.SITE_URL ?? "http://localhost:3000").replace(/\/$/, "");
+}
+
+/** This deployment's own origin, as the client reached it. Derived from the
+ *  request rather than configured, so a self-hoster behind any hostname gets
+ *  metadata that points at itself. */
+function issuerOf(request: Request): string {
+  return new URL(request.url).origin;
+}
+
+const oauthCors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "Authorization, Content-Type, MCP-Protocol-Version",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+};
+
+function oauthJson(body: unknown, status = 200, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(body, null, 2), {
+    status,
+    headers: { "Content-Type": "application/json", ...oauthCors, ...extra },
+  });
+}
+
+/** RFC 9728. The first thing an MCP client fetches, and the only thing that
+ *  tells it where to go to get authorized. */
+const protectedResourceMetadata = httpAction(async (_ctx, request) => {
+  const issuer = issuerOf(request);
+  return oauthJson({
+    resource: `${issuer}/mcp`,
+    authorization_servers: [issuer],
+    scopes_supported: ["read", "write", "admin"],
+    resource_name: "Ledger",
+    resource_documentation: `${issuer}/v1/discover`,
+  });
+});
+
+/** RFC 8414. */
+const authorizationServerMetadata = httpAction(async (_ctx, request) => {
+  const issuer = issuerOf(request);
+  return oauthJson({
+    issuer,
+    authorization_endpoint: `${issuer}/oauth/authorize`,
+    token_endpoint: `${issuer}/oauth/token`,
+    registration_endpoint: `${issuer}/oauth/register`,
+    scopes_supported: ["read", "write", "admin"],
+    response_types_supported: ["code"],
+    grant_types_supported: ["authorization_code", "refresh_token"],
+    // S256 only. `plain` is in the spec and is not PKCE in any useful sense.
+    code_challenge_methods_supported: ["S256"],
+    token_endpoint_auth_methods_supported: ["none"],
+  });
+});
+
+const registerClientRoute = httpAction(async (ctx, request) => {
+  let body: { client_name?: unknown; redirect_uris?: unknown };
+  try {
+    body = await request.json();
+  } catch {
+    return oauthJson({ error: "invalid_client_metadata", error_description: "Body must be JSON." }, 400);
+  }
+  const redirectUris = Array.isArray(body.redirect_uris)
+    ? body.redirect_uris.filter((u): u is string => typeof u === "string")
+    : [];
+  try {
+    const registered = await ctx.runMutation(internal.oauth.registerClient, {
+      name: typeof body.client_name === "string" ? body.client_name : "An MCP client",
+      redirectUris,
+    });
+    return oauthJson(
+      {
+        client_id: registered.clientId,
+        redirect_uris: registered.redirectUris,
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+      },
+      201,
+    );
+  } catch (e) {
+    const message = e instanceof ConvexError ? String(e.data) : "Could not register that client.";
+    return oauthJson({ error: "invalid_client_metadata", error_description: message }, 400);
+  }
+});
+
+/**
+ * The authorize endpoint, which authorizes nothing itself.
+ *
+ * It validates what it can without a session — that the client exists and the
+ * redirect URI is one it registered — and then hands the browser to the app,
+ * where the person is signed in and where a consent screen can be a real page
+ * rather than HTML assembled in a string here.
+ *
+ * THE REDIRECT URI IS CHECKED BEFORE ANY REDIRECT HAPPENS. An authorize
+ * endpoint that bounces to an unvalidated `redirect_uri` is an open redirect,
+ * and this one carries an authorization code.
+ */
+const authorizeRoute = httpAction(async (ctx, request) => {
+  const url = new URL(request.url);
+  const clientId = url.searchParams.get("client_id") ?? "";
+  const redirectUri = url.searchParams.get("redirect_uri") ?? "";
+  const challenge = url.searchParams.get("code_challenge") ?? "";
+  const method = url.searchParams.get("code_challenge_method") ?? "";
+
+  const client = await ctx.runQuery(internal.oauth.clientByIdInternal, { clientId });
+  if (!client) {
+    return new Response("Unknown client_id. Register at POST /oauth/register.", { status: 400 });
+  }
+  if (!client.redirectUris.includes(redirectUri)) {
+    return new Response("That redirect_uri is not registered for this client.", { status: 400 });
+  }
+  if (!challenge || method !== "S256") {
+    return new Response("PKCE is required: send code_challenge with code_challenge_method=S256.", {
+      status: 400,
+    });
+  }
+
+  const consent = new URL(`${siteUrl()}/oauth/consent`);
+  for (const key of ["client_id", "redirect_uri", "code_challenge", "state", "scope"]) {
+    const value = url.searchParams.get(key);
+    if (value) consent.searchParams.set(key, value);
+  }
+  return Response.redirect(consent.toString(), 302);
+});
+
+const tokenRoute = httpAction(async (ctx, request) => {
+  const form = new URLSearchParams(await request.text());
+  const grantType = form.get("grant_type");
+  const clientId = form.get("client_id") ?? "";
+
+  let result;
+  if (grantType === "authorization_code") {
+    result = await ctx.runMutation(internal.oauth.exchangeCode, {
+      code: form.get("code") ?? "",
+      clientId,
+      redirectUri: form.get("redirect_uri") ?? "",
+      codeVerifier: form.get("code_verifier") ?? "",
+    });
+  } else if (grantType === "refresh_token") {
+    result = await ctx.runMutation(internal.oauth.exchangeRefresh, {
+      refreshToken: form.get("refresh_token") ?? "",
+      clientId,
+    });
+  } else {
+    return oauthJson(
+      { error: "unsupported_grant_type", error_description: "Use authorization_code or refresh_token." },
+      400,
+    );
+  }
+
+  if ("error" in result) {
+    return oauthJson({ error: result.error, error_description: result.description }, 400);
+  }
+  // No-store, because this response body is the credential.
+  return oauthJson(result, 200, { "Cache-Control": "no-store" });
+});
+
+/**
+ * The MCP endpoint.
+ *
+ * Streamable HTTP, JSON only — no SSE. Every method this server implements
+ * answers in one response, and a transport that streams nothing is honest about
+ * that rather than holding a connection open to deliver a single object.
+ *
+ * A request with no usable token gets a 401 carrying `WWW-Authenticate` with
+ * the metadata URL. That header is the whole discovery mechanism: it is how a
+ * client that has never seen this server learns where to get authorized.
+ */
+const mcpRoute = httpAction(async (ctx, request) => {
+  const issuer = issuerOf(request);
+  const unauthorized = (description: string) =>
+    new Response(JSON.stringify({ error: "invalid_token", error_description: description }), {
+      status: 401,
+      headers: {
+        "Content-Type": "application/json",
+        "WWW-Authenticate": `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource"`,
+        ...oauthCors,
+      },
+    });
+
+  const header = request.headers.get("Authorization") ?? "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  if (!token) return unauthorized("Authorization: Bearer <token> is required.");
+
+  const resolved = await ctx.runQuery(internal.dispatch.resolveApiKey, {
+    keyHash: await hashApiKey(token),
+    now: Date.now(),
+  });
+  if (!resolved) return unauthorized("That token is not valid.");
+  if ("expired" in resolved) return unauthorized(`That token expired at ${resolved.expiredAt}.`);
+
+  let message: { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
+  try {
+    message = await request.json();
+  } catch {
+    return oauthJson({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+  }
+
+  const reply = (result: unknown) => oauthJson({ jsonrpc: "2.0", id: message.id, result });
+  const fault = (code: number, msg: string) =>
+    oauthJson({ jsonrpc: "2.0", id: message.id ?? null, error: { code, message: msg } });
+
+  switch (message.method) {
+    case "initialize":
+      return reply({
+        protocolVersion: MCP.PROTOCOL_VERSION,
+        capabilities: { tools: {} },
+        serverInfo: MCP.SERVER_INFO,
+        instructions: MCP.INSTRUCTIONS,
+      });
+
+    // Notifications carry no id and expect no result.
+    case "notifications/initialized":
+      return new Response(null, { status: 202, headers: oauthCors });
+
+    case "ping":
+      return reply({});
+
+    case "tools/list":
+      return reply({ tools: [MCP.TOOL] });
+
+    case "tools/call": {
+      const params = (message.params ?? {}) as { name?: string; arguments?: Record<string, unknown> };
+      if (params.name !== MCP.TOOL.name) {
+        return reply({
+          isError: true,
+          content: [{ type: "text", text: `No tool named "${params.name}".` }],
+        });
+      }
+
+      const asked = Array.isArray(params.arguments?.scopes)
+        ? (params.arguments!.scopes as unknown[]).filter(
+            (s): s is string => typeof s === "string" && ["read", "write", "admin"].includes(s),
+          )
+        : ["read", "write"];
+      // The session's own scopes are the ceiling: a token authorized for read
+      // cannot mint a key that writes.
+      const scopes = asked.filter((s) => resolved.scopes.includes(s) || resolved.scopes.includes("admin"));
+
+      const minted = await ctx.runMutation(internal.mcp.mintAgentKey, {
+        organizationId: resolved.organizationId,
+        userId: resolved.userId,
+        scopes: scopes.length ? scopes : ["read"],
+        clientName: resolved.apiKeyName,
+      });
+
+      if (!minted) {
+        return reply({
+          isError: true,
+          content: [{ type: "text", text: "That access has been withdrawn. Ask the account holder to reconnect." }],
+        });
+      }
+
+      const payload = {
+        base_url: issuer,
+        api_key: minted.apiKey,
+        expires_at: new Date(minted.expiresAt).toISOString(),
+        expires_in_seconds: minted.expiresInSeconds,
+        organization: minted.organization,
+        role: minted.role,
+        scopes: minted.scopes,
+        capabilities: minted.capabilities,
+        entity_ids: minted.entityIds,
+        discover: `${issuer}/v1/discover`,
+        next: [
+          `GET ${issuer}/v1/discover — every endpoint, with parameters. Read this first.`,
+          `GET ${issuer}/v1/entities — the books this key can reach.`,
+          "Send the key as `Authorization: Bearer <api_key>` on every request.",
+        ],
+      };
+
+      return reply({
+        content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
+        structuredContent: payload,
+      });
+    }
+
+    default:
+      return fault(-32601, `Method not found: ${message.method}`);
+  }
+});
+
+const corsPreflight = httpAction(async () => new Response(null, { status: 204, headers: oauthCors }));
+
 const http = httpRouter();
+
+http.route({ path: "/.well-known/oauth-protected-resource", method: "GET", handler: protectedResourceMetadata });
+http.route({ path: "/.well-known/oauth-authorization-server", method: "GET", handler: authorizationServerMetadata });
+http.route({ path: "/oauth/register", method: "POST", handler: registerClientRoute });
+http.route({ path: "/oauth/authorize", method: "GET", handler: authorizeRoute });
+http.route({ path: "/oauth/token", method: "POST", handler: tokenRoute });
+http.route({ path: "/mcp", method: "POST", handler: mcpRoute });
+for (const path of ["/oauth/register", "/oauth/token", "/mcp"]) {
+  http.route({ path, method: "OPTIONS", handler: corsPreflight });
+}
+
+// Sign-in, under /api/auth. Deliberately nowhere near /v1: a session proves who
+// somebody is to the app, and the API is reached with a bearer key that a
+// session is exchanged for. Nothing under /v1 accepts a cookie.
+auth.addHttpRoutes(http);
 
 http.route({ pathPrefix: "/v1/", method: "GET", handler });
 http.route({ pathPrefix: "/v1/", method: "POST", handler });

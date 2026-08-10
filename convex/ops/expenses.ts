@@ -19,7 +19,7 @@ import { arr, asObject, enumOf, num, optNum, optRecord, optStr, rejectUnknown, s
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
 import { requireRate } from "../model/fx";
-import { pageOf, readLimit } from "../model/paginate";
+import { matches, pageOf, readLimit } from "../model/paginate";
 import { postEntry, reverseEntry, type PostingLine } from "../model/posting";
 import { resolveAccount, resolveParty, resolveTaxCode } from "../model/resolve";
 import { validateDimensions } from "../model/dimensions";
@@ -157,6 +157,9 @@ export async function listExpenses(ctx: ReadCtx, input: OpInput) {
   if (q.from) rows = rows.filter((e) => e.date >= assertDate(q.from, "from"));
   if (q.to) rows = rows.filter((e) => e.date <= assertDate(q.to, "to"));
   if (q.status) rows = rows.filter((e) => e.status === q.status);
+  // An expense has no number of its own, so what somebody has to go on is who
+  // was paid and what they wrote down about it.
+  if (q.search) rows = rows.filter((e) => matches(q.search, e.partyName, e.reference, e.memo));
   const page = pageOf(rows, readLimit(q), q.cursor, (r) => r.publicId);
   return { data: page.data.map(expenseOut), page: page.page };
 }

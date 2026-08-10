@@ -9,11 +9,11 @@
   },
   "scripts": {
     "dev": "next dev",
-    "convex": "convex dev",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && node scripts/architecture.test.mjs",
+    "test:architecture": "node scripts/architecture.test.mjs"
   },
   "dependencies": {
     "@auth/core": "0.37.0",

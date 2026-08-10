@@ -20,7 +20,7 @@ import { formatMinor } from "../lib/money";
 import { asObject, optStr, rejectUnknown, str } from "../lib/request";
 import { getJurisdiction, type TaxAggregate, type TaxAggregateRow } from "../jurisdictions";
 import { audit } from "../model/audit";
-import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
+import { loadEntity, requireCapability, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
 import { postEntry } from "../model/posting";
 import { requireRole } from "../model/resolve";
 import { journalEntryOut, taxFilingOut } from "../model/serialize";
@@ -191,6 +191,7 @@ function rowOut(currency: string) {
 
 export async function fileTaxReturn(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "write");
+  requireCapability(ctx, "tax.file");
   const entity = await loadEntity(ctx, input.params.entityId);
   const pack = getJurisdiction(entity.jurisdiction);
   const periodKey = input.params.periodKey;
@@ -422,6 +423,7 @@ export async function listPeriods(ctx: ReadCtx, input: OpInput) {
 
 export async function closePeriod(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "write");
+  requireCapability(ctx, "periods.close");
   const entity = await loadEntity(ctx, input.params.entityId);
   const key = input.params.periodKey;
   if (!/^\d{4}-\d{2}$/.test(key)) {
@@ -497,6 +499,7 @@ export async function closePeriod(ctx: WriteCtx, input: OpInput) {
 
 export async function reopenPeriod(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "admin");
+  requireCapability(ctx, "periods.close");
   const entity = await loadEntity(ctx, input.params.entityId);
   const key = input.params.periodKey;
   const body = asObject(input.body ?? {});

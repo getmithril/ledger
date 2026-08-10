@@ -129,7 +129,14 @@ console.log(`\x1b[1mLedger end-to-end\x1b[0m  →  ${BASE}\n`);
 section("Discovery and authentication");
 
 const health = await expectOk("GET /v1/health", "GET", "/v1/health");
-eq("reports EU data residency", health?.data_residency?.startsWith("EU"), true);
+// Asserts what the string is FOR rather than its first two characters: the
+// engine must refuse to claim a region it cannot see, and must still say where
+// the hosted deployment is. An earlier version of this checked for "EU" and
+// went on passing when a self-hosted laptop was being told its books were in
+// Ireland — the exact wrong it was meant to catch.
+const residency = health?.data_residency ?? "";
+check("declines to claim a region the engine cannot see", /cannot report/.test(residency), residency);
+check("still says where the hosted deployment runs", /\bEU\b/.test(residency), residency);
 
 const discover = await expectOk("GET /v1/discover is public", "GET", "/v1/discover");
 check("discovery documents amount conventions", /minor units/.test(discover?.conventions?.amounts ?? ""));
@@ -1190,41 +1197,243 @@ eq("report title is localized", chPnl?.title, "Erfolgsrechnung");
 
 // ------------------------------------------------------- agent context
 
-section("Agent context — status and to-dos");
+section("Agent context — the carry-over summary");
 
 const status0 = await expectOk("read the seeded status", "GET", `/v1/entities/${CH}/status`);
 check("a fresh entity already has a briefing", (status0?.summary ?? "").length > 0);
 
-const status1 = await expectOk("write summary and open two to-dos", "PUT", `/v1/entities/${CH}/status`, {
+await expectError("`todos` is no longer a status field", "invalid_field", "PUT", `/v1/entities/${CH}/status`, {
+  summary: "…",
+  todos: [{ description: "this field is gone" }],
+});
+
+const status1b = await expectOk("write the carry-over summary", "PUT", `/v1/entities/${CH}/status`, {
   summary:
     "Q1 booked through 2025-03-31. MWST return computed but not filed — waiting on the March bank statement " +
     "to confirm two unmatched card charges. Next session: file Q1, then start April.",
-  todos: [
-    { description: "Bitte den Kontoauszug März 2025 senden.", category: "document", priority: "high", due_date: "2025-04-15" },
-    { description: "Was war die Zahlung von CHF 1'250 am 14.03.?", category: "answer" },
-  ],
 });
-eq("two to-dos opened", status1?.counts?.open, 2);
-eq("summary stored", status1?.summary?.startsWith("Q1 booked"), true);
+eq("summary stored", status1b?.summary?.startsWith("Q1 booked"), true);
 
-const todoId = status1?.todos?.find((t) => t.category === "document")?.id;
-const status2 = await expectOk("resolve one, add another, in one call", "PUT", `/v1/entities/${CH}/status`, {
-  summary: "March statement received and reconciled. One open question remains on the 14.03 payment.",
-  resolve: [todoId],
-  todos: [{ description: "Freigabe für die Q1-MWST-Abrechnung.", category: "approval" }],
+await expectError("status with nothing in it", "missing_field", "PUT", `/v1/entities/${CH}/status`, {});
+
+section("Talking to the client — threads");
+
+const thread1 = await expectOk("open a thread with two asks in one message", "POST", `/v1/entities/${CH}/threads`, {
+  subject: "März 2025 — Kontoauszug und eine Rückfrage",
+  body:
+    "Zwei Dinge für den Abschluss März:\n1. Den Kontoauszug März 2025.\n" +
+    "2. Was war die Zahlung von CHF 1'250 am 14.03.?",
+  category: "document",
+  priority: "high",
+  due_date: "2025-04-15",
 });
-eq("one resolved, two still open", status2?.counts?.open, 2);
-eq("one resolved recorded", status2?.counts?.resolved, 1);
-check(
-  "resolved to-do is not returned by default",
-  !(status2?.todos ?? []).some((t) => t.id === todoId),
+const threadId = thread1?.id;
+check("thread id is prefixed", /^thr_/.test(threadId ?? ""));
+eq("opens waiting on the client", thread1?.waiting_on, "client");
+eq("the body is the first message", thread1?.messages?.length, 1);
+eq("and the firm wrote it", thread1?.messages?.[0]?.author, "firm");
+
+const statusWithThread = await expectOk("status carries open threads", "GET", `/v1/entities/${CH}/status`);
+eq("one open thread", statusWithThread?.counts?.open, 1);
+eq("and it is the client's move", statusWithThread?.counts?.waiting_on_client, 1);
+eq("nothing on our desk", statusWithThread?.counts?.waiting_on_firm, 0);
+check("the thread is returned whole, not as an id", Boolean(statusWithThread?.threads?.[0]?.subject));
+
+const replied = await expectOk("the client answers both asks at once", "POST", `/v1/entities/${CH}/threads/${threadId}/messages`, {
+  author: "client",
+  author_name: "Muster Handels AG",
+  body: "Auszug ist im Anhang. Die CHF 1'250 waren die Jahresprämie Helvetia.",
+});
+eq("two messages now", replied?.message_count, 2);
+eq("the ball is back with us", replied?.waiting_on, "firm");
+eq("still open", replied?.status, "open");
+
+const queue = await expectOk("our own queue", "GET", `/v1/entities/${CH}/threads?waiting_on=firm`);
+eq("one thread waiting on the firm", queue?.data?.length, 1);
+
+const held = await expectOk("a reply that keeps the ball", "POST", `/v1/entities/${CH}/threads/${threadId}/messages`, {
+  body: "Danke — ich buche das und melde mich, falls noch etwas fehlt.",
+  waiting_on: "firm",
+});
+eq("waiting_on can be overridden", held?.waiting_on, "firm");
+
+const threadClosed = await expectOk("close it with the message that ends it", "POST", `/v1/entities/${CH}/threads/${threadId}/messages`, {
+  body: "Alles gebucht, März ist abgeschlossen.",
+  resolve: true,
+});
+eq("resolved", threadClosed?.status, "resolved");
+check("resolved date recorded", Boolean(threadClosed?.resolved_date));
+
+const openOnly = await expectOk("open threads by default", "GET", `/v1/entities/${CH}/threads`);
+eq("nothing open", openOnly?.data?.length, 0);
+const allThreads = await expectOk("resolved ones on request", "GET", `/v1/entities/${CH}/threads?status=all`);
+eq("still there", allThreads?.data?.length, 1);
+
+// Few threads, big messages: while one is waiting on the client, a second
+// firm-opened thread is refused and told where to post instead.
+const guard = await expectOk("open a thread that will be left waiting", "POST", `/v1/entities/${CH}/threads`, {
+  subject: "Payroll for the new hire",
+  body: "Which Ausgleichskasse are you with, and from when is she on the payroll?",
+});
+const blocked = await expectError(
+  "a second thread while one waits on the client",
+  "conflict",
+  "POST",
+  `/v1/entities/${CH}/threads`,
+  { subject: "One more thing", body: "And the BVG scheme?" },
 );
-const withResolved = await expectOk("resolved to-dos on request", "GET", `/v1/entities/${CH}/status?include_resolved=true`);
-check("resolved to-do is still there", (withResolved?.todos ?? []).some((t) => t.id === todoId));
-
-await expectError("updating a to-do that does not exist", "not_found", "PUT", `/v1/entities/${CH}/status`, {
-  todos: [{ id: "todo_nonexistent000000", status: "resolved" }],
+eq("the error names the thread to post into", blocked?.details?.thread_id, guard?.id);
+const ownTrack = await expectOk("unless it is genuinely its own track", "POST", `/v1/entities/${CH}/threads`, {
+  subject: "Year-end close 2026",
+  body: "Separate track, runs for months.",
+  separate_topic: true,
 });
+await expectOk("and the client is never blocked", "POST", `/v1/entities/${CH}/threads`, {
+  author: "client",
+  subject: "Unrelated question from us",
+  body: "Can we change the invoice template?",
+});
+// Leave nothing waiting on the client, so the overview assertions further down
+// still describe what they say they do.
+for (const id of [guard?.id, ownTrack?.id]) {
+  await expectOk(`close ${id}`, "PATCH", `/v1/entities/${CH}/threads/${id}`, { status: "resolved" });
+}
+
+const clientStarted = await expectOk("the client can start one too", "POST", `/v1/entities/${CH}/threads`, {
+  author: "client",
+  author_name: "Muster Handels AG",
+  subject: "Neue Bankverbindung",
+  body: "Wir haben ein zweites Konto bei der ZKB eröffnet. Was braucht ihr von uns?",
+});
+eq("a client thread waits on the firm", clientStarted?.waiting_on, "firm");
+
+await expectError("posting to a thread that does not exist", "not_found", "POST", `/v1/entities/${CH}/threads/thr_nope000000000000000/messages`, {
+  body: "hello",
+});
+await expectError("a thread with no subject", "missing_field", "POST", `/v1/entities/${CH}/threads`, {
+  body: "just a body",
+});
+await expectError("attaching a document that does not exist", "not_found", "POST", `/v1/entities/${CH}/threads`, {
+  subject: "x", body: "y", documents: ["doc_nope000000000000000"],
+});
+
+section("Agent context — sessions");
+
+// The two-part write, which is the whole shape of this resource: Ledger records
+// that a question was asked, somebody else does the work, Ledger records how it
+// went. Nothing here reaches an agent, because nothing in Ledger ever does.
+const session0 = await expectOk("open a session", "POST", `/v1/entities/${CH}/sessions`, {
+  prompt:
+    "Reconcile the January bank statement against the invoices already booked, and tell me what " +
+    "is left unmatched and why.",
+});
+const sessionId = session0?.id;
+eq("starts as running", session0?.status, "running");
+check("titled from the prompt", /^Reconcile the January/.test(session0?.title ?? ""));
+check("the prompt is kept verbatim", /left unmatched and why\.$/.test(session0?.prompt ?? ""));
+
+await expectOk("record the run id as soon as there is one", "PATCH", `/v1/entities/${CH}/sessions/${sessionId}`, {
+  agent_run_id: "run_e2e_0001",
+  agent_chat_id: "chat_e2e_0001",
+});
+
+const answered = await expectOk("record the answer", "PATCH", `/v1/entities/${CH}/sessions/${sessionId}`, {
+  status: "completed",
+  answer: "Two lines are unmatched: a CHF 480 debit with no invoice, and a duplicate of INV-0007.",
+  transcript: [
+    { role: "user", text: "Reconcile January.", at: "2026-02-02T09:00:00.000Z" },
+    { role: "assistant", text: "Two lines are unmatched.", at: "2026-02-02T09:04:12.000Z" },
+  ],
+  cost_usd: 0.084,
+});
+eq("terminal", answered?.status, "completed");
+eq("transcript kept whole", answered?.transcript?.length, 2);
+check("finished_at stamped", Boolean(answered?.finished_at));
+
+// A late poll must not walk a finished session back — the caller was already
+// told how it came out, and a terminal state that changes its mind is worse
+// than a late answer.
+await expectError(
+  "a finished session does not reopen",
+  "conflict",
+  "PATCH",
+  `/v1/entities/${CH}/sessions/${sessionId}`,
+  { status: "running" },
+);
+
+const sessionList = await expectOk("list them", "GET", `/v1/entities/${CH}/sessions`);
+check("the session is in the list", sessionList?.data?.some((s) => s.id === sessionId));
+check(
+  "a list row carries a preview, not the whole answer",
+  typeof sessionList?.data?.[0]?.answer_preview === "string" &&
+    sessionList?.data?.[0]?.answer === undefined,
+);
+
+const completedOnly = await expectOk("filter by status", "GET", `/v1/entities/${CH}/sessions?status=completed`);
+check("filtered", completedOnly?.data?.every((s) => s.status === "completed"));
+
+await expectError("a session with no prompt", "missing_field", "POST", `/v1/entities/${CH}/sessions`, {
+  title: "Nothing to ask",
+});
+await expectError(
+  "a transcript turn missing its instant",
+  "missing_field",
+  "PATCH",
+  `/v1/entities/${CH}/sessions/${sessionId}`,
+  { transcript: [{ role: "assistant", text: "no timestamp" }] },
+);
+await expectError(
+  "a session that does not exist",
+  "not_found",
+  "GET",
+  `/v1/entities/${CH}/sessions/ses_nope000000000000000`,
+);
+
+// The follow-up. A session is a conversation: the next question goes onto the
+// end of it and the same agent answers it, which is why this is an append here
+// and not a new session with a note saying "about the last one".
+const asked = await expectOk(
+  "ask the same session something else",
+  "POST",
+  `/v1/entities/${CH}/sessions/${sessionId}/messages`,
+  { prompt: "Write off the CHF 480 debit to sundry expenses and tell me the entry." },
+);
+eq("running again", asked?.status, "running");
+eq("the question is outstanding", asked?.pending_prompt?.slice(0, 14), "Write off the ");
+eq("appended to the transcript", asked?.transcript?.length, 3);
+eq("the original question is untouched", asked?.prompt, session0?.prompt);
+check("finished_at cleared", asked?.finished_at === undefined);
+
+// One at a time, at both ends: the answer being written is what the next
+// question is about.
+await expectError(
+  "a second question while the first is working",
+  "conflict",
+  "POST",
+  `/v1/entities/${CH}/sessions/${sessionId}/messages`,
+  { prompt: "And the one after that?" },
+);
+
+const delivered = await expectOk(
+  "clear it once it has been put to the agent host",
+  "PATCH",
+  `/v1/entities/${CH}/sessions/${sessionId}`,
+  { pending_prompt: null, agent_run_id: "run_e2e_0002" },
+);
+check("nothing outstanding", delivered?.pending_prompt === undefined);
+
+await expectOk("record the second answer", "PATCH", `/v1/entities/${CH}/sessions/${sessionId}`, {
+  status: "completed",
+  answer: "Booked: debit 6800 Sundry expenses, credit 1020 Bank, CHF 480.",
+});
+
+await expectError(
+  "a follow-up with no prompt",
+  "missing_field",
+  "POST",
+  `/v1/entities/${CH}/sessions/${sessionId}/messages`,
+  {},
+);
 
 section("Agent context — entity.md");
 
@@ -1263,8 +1472,17 @@ eq("two prior versions kept", versions?.data?.length, 2);
 section("Agent ergonomics");
 
 const overview = await expectOk("overview", "GET", `/v1/entities/${CH}/overview`);
-check("overview surfaces the carry-over status", /March statement received/.test(overview?.status_summary ?? ""));
-check("overview flags open client requests", (overview?.attention ?? []).some((a) => /request/.test(a)));
+check("overview surfaces the carry-over status", /Q1 booked through/.test(overview?.status_summary ?? ""));
+// The CH entity is left with one thread the client started and nobody has
+// answered, so the overview must surface the FIRM's side of the queue — the
+// half a to-do list could never express.
+check("overview flags open threads", (overview?.attention ?? []).some((a) => /thread/.test(a)));
+eq("and counts them by whose move it is", overview?.books_health?.waiting_on_firm, 2);
+eq("nothing left with the client", overview?.books_health?.waiting_on_client, 0);
+check(
+  "next_steps points at the firm's own queue",
+  (overview?.next_steps ?? []).some((s) => /waiting_on=firm/.test(s)),
+);
 
 const idem = `e2e-${Date.now()}`;
 const first = await api("POST", `/v1/entities/${US}/parties`, { name: "Idempotent Co", kind: "customer" }, { idempotencyKey: idem });

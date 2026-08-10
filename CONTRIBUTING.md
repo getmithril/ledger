@@ -15,6 +15,10 @@ npm install
 npx convex dev          # "Start without an account", writes .env.local
 ```
 
+(`npm run dev` from the root starts the engine, the UI and — in the accounts
+shape — the web app's own backend, in one terminal. Use it when a change spans
+both halves; the two commands below are enough for the API alone.)
+
 That runs the Convex backend locally as a child of `npx convex dev` and writes
 `CONVEX_DEPLOYMENT` (`anonymous:…`), `CONVEX_URL` and `CONVEX_SITE_URL` into
 `.env.local` — loopback URLs on ports chosen from whatever is free. See

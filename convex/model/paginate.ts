@@ -26,6 +26,24 @@ export function readLimit(query: Record<string, string>): number {
   return n;
 }
 
+/**
+ * `?search=` over a handful of fields, the same way everywhere.
+ *
+ * Substring, case-insensitive, no ranking. That is a deliberate ceiling rather
+ * than a first cut: these lists are already filtered in code (see `pageOf`), the
+ * fields worth matching are short — a document number, a party name, a
+ * reference — and a scoring function would make the order of a result set
+ * depend on something no caller can see or reproduce.
+ *
+ * Undefined fields are skipped, so callers can pass optional columns straight
+ * in without the `?? ""` at every site.
+ */
+export function matches(needle: string, ...fields: (string | undefined)[]): boolean {
+  const q = needle.trim().toLowerCase();
+  if (!q) return true;
+  return fields.some((f) => f !== undefined && f.toLowerCase().includes(q));
+}
+
 export type Page<T> = {
   data: T[];
   page: { count: number; has_more: boolean; next_cursor: string | null };

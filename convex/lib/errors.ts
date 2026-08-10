@@ -20,6 +20,7 @@ export type LedgerErrorCode =
   | "unauthorized"
   | "forbidden"
   | "invalid_api_key"
+  | "expired_api_key"
   // request shape
   | "invalid_request"
   | "missing_field"
@@ -54,6 +55,7 @@ const STATUS_BY_CODE: Record<LedgerErrorCode, number> = {
   unauthorized: 401,
   forbidden: 403,
   invalid_api_key: 401,
+  expired_api_key: 401,
   invalid_request: 400,
   missing_field: 400,
   invalid_field: 400,

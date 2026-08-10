@@ -64,9 +64,44 @@ per million: `81000` is 8.1%. FX rates are integers scaled by 1e8. A decimal
 amount is rejected, not rounded — that is deliberate, so do not work around it
 by rounding before you send.
 
+## Somebody else's system
+
+If the company's history is in bexio or anything like it, the token for it is on
+the entity, not in your prompt: `GET /v1/entities/{entity}/credentials` says
+what is held, and `GET .../credentials/{credential}/secret` gives you the value.
+The secret needs an **admin** key — a read/write key gets a 403 — and every read
+writes a `credential.reveal` row to the audit log naming the key. Store one you
+were handed with `POST .../credentials` rather than keeping it in a message.
+
+Nothing in the ledger calls those systems for you. It holds the string; the
+integration is yours.
+
+## Asking the client for something
+
+`POST /v1/entities/{entity}/threads` — a conversation, with your message in it.
+
+**Write one message, and put everything in it.** Think of an email to a client,
+not a ticket: if you have four things to ask, they go in one message, written
+out properly, and the client answers all four in one reply. Four threads with a
+paragraph each is four things for them to track and four places to answer.
+
+This is enforced, not just advised: opening a second thread while one is still
+waiting on the client is **refused**, and the error carries the id of the thread
+to post into instead. `separate_topic: true` overrides it, for something that
+genuinely runs on its own track. The client is never blocked from starting one.
+
+`waiting_on` is whose move it is. It flips to the other side each time somebody
+posts, so `?waiting_on=firm` is your own queue — threads the client has already
+answered. Read it at the start of a session, not just at the end.
+
 ## Before you hand back
 
-`PUT /v1/entities/{entity}/status` — the carry-over summary and what the client
-still owes you, written together. You will forget everything between sessions;
-this is the only thing that survives. To-dos there are **client-facing**: your
-own next steps belong in the summary.
+`PUT /v1/entities/{entity}/status` — the carry-over summary. You will forget
+everything between sessions; this is the only prose that survives. It is written
+for the NEXT session, not for the client: what you did, what is half done, what
+to pick up first. Anything you need *from* somebody is a thread, so a summary
+that reads like a task list means the asks have not been written down where the
+other side can see them.
+
+`GET /v1/entities/{entity}/status` returns it alongside every open thread, which
+is why it is also the right first call of the next session.

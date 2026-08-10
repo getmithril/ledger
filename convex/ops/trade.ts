@@ -20,7 +20,7 @@ import { arr, asObject, bool, enumOf, num, optStr, rejectUnknown, str } from "..
 import { audit } from "../model/audit";
 import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
 import { requireRate } from "../model/fx";
-import { pageOf, readLimit } from "../model/paginate";
+import { matches, pageOf, readLimit } from "../model/paginate";
 import { postEntry, reverseEntry } from "../model/posting";
 import { requireRole, resolveAccount, resolveParty } from "../model/resolve";
 import { docDue, raw } from "../model/units";
@@ -492,6 +492,12 @@ export async function listTradeDocuments(ctx: ReadCtx, input: OpInput, kind: Kin
   if (q.party) {
     const party = await resolveParty(ctx, entity._id, q.party, "party");
     rows = rows.filter((r) => r.partyId === party._id);
+  }
+  if (q.search) {
+    // The party's name is on the row rather than behind a join, so "acme" finds
+    // Acme's bills for the same reason "BILL-0007" finds one bill: both are
+    // things somebody has in front of them when they go looking.
+    rows = rows.filter((r) => matches(q.search, r.number, r.partyName, r.reference, r.memo));
   }
   if (q.from) rows = rows.filter((r) => r.issueDate >= assertDate(q.from, "from"));
   if (q.to) rows = rows.filter((r) => r.issueDate <= assertDate(q.to, "to"));

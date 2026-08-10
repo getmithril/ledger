@@ -15,7 +15,7 @@ import { normalizeCurrency } from "../lib/money";
 import { asObject, bool, enumOf, optStr, rejectUnknown, str, readAddress } from "../lib/request";
 import { getJurisdiction, listJurisdictions } from "../jurisdictions";
 import { audit } from "../model/audit";
-import { loadEntity, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
+import { loadEntity, requireCapability, requireScope, type ReadCtx, type WriteCtx } from "../model/context";
 import { pageOf, readLimit } from "../model/paginate";
 import { accountOut, entityOut, taxCodeOut } from "../model/serialize";
 import type { OpInput } from "./types";
@@ -28,6 +28,7 @@ const CREATE_FIELDS = [
 
 export async function createEntity(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "write");
+  requireCapability(ctx, "entities.create");
   const body = asObject(input.body);
   rejectUnknown(body, CREATE_FIELDS, "POST /v1/entities");
 
@@ -221,7 +222,8 @@ _Record the decisions that were judgement calls, so they stay consistent across 
 _Subscriptions, payroll runs, standing charges: what they are and where they book._
 
 ## Open questions
-_Things the client has not answered yet. Track the ask itself as a to-do._
+_Things nobody has resolved yet. The ask itself belongs in a thread, where the
+client can see it and answer it; what belongs here is what it depends on._
 
 ## Learnings
 _Anything discovered the hard way. Append, do not overwrite._
@@ -250,8 +252,8 @@ export async function getEntity(ctx: ReadCtx, input: OpInput) {
     .query("accounts")
     .withIndex("by_entity", (q) => q.eq("entityId", entity._id))
     .collect();
-  const openTodos = await ctx.db
-    .query("entityTodos")
+  const open = await ctx.db
+    .query("threads")
     .withIndex("by_entity_status", (q) => q.eq("entityId", entity._id).eq("status", "open"))
     .collect();
 
@@ -266,7 +268,11 @@ export async function getEntity(ctx: ReadCtx, input: OpInput) {
     },
     counts: {
       accounts: accounts.filter((a) => a.isActive).length,
-      open_todos: openTodos.length,
+      open_threads: open.length,
+      // Split by whose move it is, because the two mean different things to
+      // whoever is reading: one is a chase, the other is work on your desk.
+      waiting_on_client: open.filter((t) => t.waitingOn === "client").length,
+      waiting_on_firm: open.filter((t) => t.waitingOn === "firm").length,
     },
   };
 }
@@ -278,6 +284,7 @@ const PATCH_FIELDS = [
 
 export async function updateEntity(ctx: WriteCtx, input: OpInput) {
   requireScope(ctx, "write");
+  requireCapability(ctx, "entities.manage");
   const entity = await loadEntity(ctx, input.params.entityId);
   const body = asObject(input.body);
   rejectUnknown(body, PATCH_FIELDS, "PATCH /v1/entities/{entity}");

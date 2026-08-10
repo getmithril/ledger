@@ -283,6 +283,39 @@ export async function attachDocuments(
   return out;
 }
 
+/**
+ * Check that every id names a document on this entity, and give the ids back.
+ *
+ * The half of `attachDocuments` that does NOT claim the document. A file sent
+ * in a thread is evidence looking for a home: the message records that it
+ * arrived, and `linked_type`/`linked_id` stay free for the invoice or bill it
+ * eventually supports. Linking it to the thread would spend the one slot a
+ * document has on the conversation that carried it rather than on the entry it
+ * proves, and the "not attached" flag — the one an auditor asks about — would
+ * go quiet on files nobody has filed yet.
+ */
+export async function assertDocuments(
+  ctx: ReadCtx,
+  entityId: Id<"entities">,
+  refs: unknown,
+  field = "documents",
+): Promise<string[]> {
+  if (refs === undefined || refs === null) return [];
+  const list = Array.isArray(refs) ? refs : [refs];
+  const out: string[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const ref = list[i];
+    if (typeof ref !== "string") {
+      fail("invalid_field", `\`${field}[${i}]\` must be a document id.`, {
+        field: `${field}[${i}]`,
+        hint: "Upload the file first with POST /v1/entities/{entity}/documents/upload, then pass the id it returns.",
+      });
+    }
+    out.push((await loadDocument(ctx, entityId, ref, `${field}[${i}]`)).publicId);
+  }
+  return out;
+}
+
 /** Documents attached to a transaction, for inclusion on its GET response. */
 export async function documentsFor(
   ctx: ReadCtx,

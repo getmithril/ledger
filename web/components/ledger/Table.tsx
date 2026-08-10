@@ -25,15 +25,41 @@ export function Table({
    *  more", a note about what was filtered out. Inside the panel, so it reads
    *  as part of the table rather than as the next thing on the page. */
   footer,
+  /** Column widths, for a table whose cells hold more than a word. Auto layout
+   *  lets one long memo decide the whole table's proportions; a `<colgroup>`
+   *  takes that decision back — and passing one switches the table to fixed
+   *  layout, because otherwise the widths are only a suggestion and the last
+   *  column still gets pushed off the right edge. Cells that may run long need
+   *  their own `truncate` or `line-clamp-*`. */
+  cols,
+  /** Keep the header visible while the rows scroll under it. Worth it on a long
+   *  list, noise on a six-row one. */
+  sticky,
 }: {
   head: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  cols?: (number | string | undefined)[];
+  sticky?: boolean;
 }) {
+  const classes = ["tbl", cols ? "tbl--fixed" : "", sticky ? "tbl--sticky" : ""]
+    .filter(Boolean)
+    .join(" ");
+  // `overflow-clip` rather than `overflow-hidden` under a sticky header:
+  // `hidden` makes the panel a scroll container of its own, and a sticky header
+  // inside one sticks to THAT box — which scrolls away with the panel. `clip`
+  // bounds the corners identically without creating a scroll container.
   return (
-    <div className="surface overflow-hidden">
-      <div className="tbl-scroll">
-        <table className="tbl">
+    <div className={sticky ? "surface overflow-clip" : "surface overflow-hidden"}>
+      <div className={sticky ? "tbl-scroll tbl-scroll--clipped" : "tbl-scroll"}>
+        <table className={classes}>
+          {cols && (
+            <colgroup>
+              {cols.map((width, i) => (
+                <col key={i} style={width === undefined ? undefined : { width }} />
+              ))}
+            </colgroup>
+          )}
           <thead>
             <tr>{head}</tr>
           </thead>

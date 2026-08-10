@@ -8,6 +8,7 @@
 import * as accounts from "../ops/accounts";
 import * as bank from "../ops/bank";
 import * as creditNotes from "../ops/creditNotes";
+import * as credentials from "../ops/credentials";
 import * as dimensions from "../ops/dimensions";
 import * as documents from "../ops/documents";
 import * as entities from "../ops/entities";
@@ -15,7 +16,9 @@ import * as expenses from "../ops/expenses";
 import * as misc from "../ops/misc";
 import * as payments from "../ops/payments";
 import * as reports from "../ops/reports";
+import * as sessions from "../ops/sessions";
 import * as status from "../ops/status";
+import * as threads from "../ops/threads";
 import * as tax from "../ops/tax";
 import * as trade from "../ops/trade";
 import { discover, health } from "./discover";
@@ -81,11 +84,17 @@ export const QUERY_OPS: Record<string, QueryOp> = {
   dimensionProfitAndLoss: dimensions.dimensionProfitAndLoss,
 
   listDocuments: documents.listDocuments,
+
+  listCredentials: credentials.listCredentials,
   getDocument: documents.getDocument,
   getDocumentContent: documents.getDocumentContent,
   listAuditLog: misc.listAuditLog,
 
   getStatus: status.getStatus,
+  listThreads: threads.listThreads,
+  getThread: threads.getThread,
+  listAgentSessions: sessions.listAgentSessions,
+  getAgentSession: sessions.getAgentSession,
   getEntityDoc: status.getEntityDoc,
   listEntityDocVersions: status.listEntityDocVersions,
 };
@@ -149,6 +158,18 @@ export const MUTATION_OPS: Record<string, MutationOp> = {
   updateDocument: documents.updateDocument,
   deleteDocument: documents.deleteDocument,
 
+  createCredential: credentials.createCredential,
+  // A GET that runs as a mutation: revealing a secret stamps the row and writes
+  // an audit entry. See the header of ops/credentials.ts.
+  revealCredential: credentials.revealCredential,
+  deleteCredential: credentials.deleteCredential,
+
   updateStatus: status.updateStatus,
+  createThread: threads.createThread,
+  postThreadMessage: threads.postThreadMessage,
+  updateThread: threads.updateThread,
+  openAgentSession: sessions.openAgentSession,
+  askAgentSession: sessions.askAgentSession,
+  recordAgentSession: sessions.recordAgentSession,
   updateEntityDoc: status.updateEntityDoc,
 };

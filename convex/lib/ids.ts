@@ -26,9 +26,16 @@ export const PREFIXES = {
   dimensionAxis: "dim",
   dimensionValue: "dv",
   taxFiling: "fil",
-  todo: "todo",
+  thread: "thr",
+  threadMessage: "msg",
+  agentSession: "ses",
   document: "doc",
+  credential: "cred",
   audit: "aud",
+  member: "mem",
+  // Not "inv" — that is an invoice, and an id whose prefix is ambiguous is
+  // exactly the failure prefixes exist to prevent.
+  invitation: "invt",
 } as const;
 
 export type ResourceKind = keyof typeof PREFIXES;

@@ -4,12 +4,12 @@ import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAction, useQuery } from "convex/react";
-import { api } from "@/convex/_generated/api";
+import { api } from "@ledger/_generated/api";
 import { EntityAvatar, LedgerMark } from "@/components/LedgerMark";
 import { SoloExposureBanner } from "@/components/SoloExposureBanner";
-import { CONNECT, href } from "@/lib/ledger/paths";
+import { NEW, href } from "@/lib/ledger/paths";
 import { errorMessage } from "@/lib/ledger/errors";
-import { SOLO, SOLO_CONNECTION_ID } from "@/lib/ledger/mode";
+import { SOLO, SOLO_ORGANIZATION_ID } from "@/lib/ledger/mode";
 
 type EntityRow = { id: string; name: string; jurisdiction: string; functional_currency: string };
 
@@ -74,7 +74,7 @@ function SoloChooser() {
 
   useEffect(() => {
     if (rows?.length === 1) {
-      router.replace(href({ connectionId: SOLO_CONNECTION_ID, entityId: rows[0].id }));
+      router.replace(href({ organizationId: SOLO_ORGANIZATION_ID, entityId: rows[0].id }));
     }
   }, [rows, router]);
 
@@ -88,7 +88,7 @@ function SoloChooser() {
       ) : rows.length === 0 ? (
         <EmptyOrganization />
       ) : (
-        <EntityList connectionId={SOLO_CONNECTION_ID} rows={rows} />
+        <EntityList organizationId={SOLO_ORGANIZATION_ID} rows={rows} />
       )}
     </Frame>
   );
@@ -99,27 +99,37 @@ function SoloChooser() {
 function AccountsChooser() {
   const router = useRouter();
   const preselected = useSearchParams().get("c");
-  const connections = useQuery(api.connections.mine, {});
-  const fetchEntities = useAction(api.ledger.entities);
+  const organizations = useQuery(api.organizations.mine, {});
 
   const [entitiesBy, setEntitiesBy] = useState<Record<string, EntityRow[]>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [asked, setAsked] = useState(false);
 
-  // Ask every connection at once rather than one at a time. A firm with a
-  // production and a staging deployment waits for the slower of the two, not
-  // for the sum — and the whole page is a single decision, so a half-populated
-  // list would be a worse thing to show than a moment of nothing.
+  // Ask every organization at once rather than one at a time. Somebody who
+  // keeps books for two firms waits for the slower of the two, not for the sum
+  // — and the whole page is a single decision, so a half-populated list would
+  // be a worse thing to show than a moment of nothing.
   useEffect(() => {
-    if (!connections || connections.length === 0) return;
+    if (!organizations || organizations.length === 0) return;
     let cancelled = false;
     void (async () => {
       const results = await Promise.all(
-        connections.map(async (c) => {
+        organizations.map(async (o) => {
           try {
-            return [c._id, await fetchEntities({ connectionId: c._id }), null] as const;
+            const response = await fetch("/api/ledger", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ organizationId: o.id, path: "/v1/entities?limit=500" }),
+            });
+            const body = (await response.json().catch(() => null)) as
+              | { data?: EntityRow[]; error?: { message?: string } }
+              | null;
+            if (!response.ok) {
+              return [o.id, [] as EntityRow[], body?.error?.message ?? "Couldn't reach this ledger."] as const;
+            }
+            return [o.id, (body?.data ?? []) as EntityRow[], null] as const;
           } catch (thrown) {
-            return [c._id, [] as EntityRow[], errorMessage(thrown, "Couldn't reach this ledger.")] as const;
+            return [o.id, [] as EntityRow[], errorMessage(thrown, "Couldn't reach this ledger.")] as const;
           }
         }),
       );
@@ -133,55 +143,62 @@ function AccountsChooser() {
     return () => {
       cancelled = true;
     };
-  }, [connections, fetchEntities]);
+  }, [organizations]);
 
   // Exactly one place to go ⇒ go there. Checked only once everything has been
   // asked for, so a fast first connection cannot trigger the redirect while a
   // second is still answering.
   useEffect(() => {
-    if (!asked || !connections) return;
-    const all = connections.flatMap((c) =>
-      (entitiesBy[c._id] ?? []).map((e) => ({ connectionId: c._id, entityId: e.id })),
+    if (!asked || !organizations) return;
+    const all = organizations.flatMap((o) =>
+      (entitiesBy[o.id] ?? []).map((e) => ({ organizationId: o.id, entityId: e.id })),
     );
     if (all.length === 1) router.replace(href(all[0]));
-  }, [asked, connections, entitiesBy, router]);
+  }, [asked, organizations, entitiesBy, router]);
 
-  if (connections === undefined) return <Frame>{null}</Frame>;
+  if (organizations === undefined) return <Frame>{null}</Frame>;
 
-  if (connections.length === 0) {
+  if (organizations.length === 0) {
     // Belt and braces: `/` sends people here only when they have one, but a
     // bookmark or a removed membership can land somebody on this page with
     // nothing to choose from, and a blank screen is not an answer.
     return (
-      <Frame title="No ledger yet" blurb="Connect one to get started.">
+      <Frame title="No books yet" blurb="One set of books is one company.">
         <Link
-          href={CONNECT}
+          href={`${NEW}?first=1`}
           className="btn-primary inline-flex items-center h-9 px-4 rounded-lg text-[13.5px] font-medium no-underline"
         >
-          Connect a ledger
+          Open your books
         </Link>
       </Frame>
     );
   }
 
   const ordered = preselected
-    ? [...connections].sort((a, b) => (a._id === preselected ? -1 : b._id === preselected ? 1 : 0))
-    : connections;
+    ? [...organizations].sort((a, b) => (a.id === preselected ? -1 : b.id === preselected ? 1 : 0))
+    : organizations;
 
   return (
     <Frame title="Choose a company" blurb="Everything after this is about one set of books.">
       <div className="flex flex-col gap-5">
-        {ordered.map((connection) => {
-          const rows = entitiesBy[connection._id];
-          const failure = errors[connection._id];
+        {ordered.map((organization) => {
+          const rows = entitiesBy[organization.id];
+          const failure = errors[organization.id];
           return (
-            <section key={connection._id}>
-              <div className="flex items-baseline justify-between gap-3 mb-2">
-                <span className="eyebrow">{connection.name}</span>
-                <span className="text-[11px] text-[var(--steel)] truncate">
-                  {connection.baseUrl.replace(/^https?:\/\//, "")}
-                </span>
-              </div>
+            <section key={organization.id}>
+              {/* The organization, named, ONLY when there is more than one to
+                  tell apart — which happens when somebody has been invited into
+                  a second one, and not otherwise. Everyone has an organization;
+                  almost nobody needs to think about theirs, and a heading over
+                  a list of one is a concept introduced for no reason. The
+                  deployment behind it is never shown at all: there is one, this
+                  app knows where it is, and the address was only ever a fact
+                  about the old connect screen. */}
+              {ordered.length > 1 && (
+                <div className="mb-2">
+                  <span className="eyebrow">{organization.name}</span>
+                </div>
+              )}
 
               {failure ? (
                 <p className="surface px-4 py-3 m-0 text-[13px] text-[var(--red)]">{failure}</p>
@@ -192,17 +209,17 @@ function AccountsChooser() {
               ) : rows.length === 0 ? (
                 <EmptyOrganization />
               ) : (
-                <EntityList connectionId={connection._id} rows={rows} />
+                <EntityList organizationId={organization.id} rows={rows} />
               )}
             </section>
           );
         })}
 
         <Link
-          href={CONNECT}
+          href={NEW}
           className="link text-[13px] font-medium underline underline-offset-2 self-start"
         >
-          Connect another ledger
+          Add a company
         </Link>
       </div>
     </Frame>
@@ -211,13 +228,13 @@ function AccountsChooser() {
 
 // ----------------------------------------------------------------- shared
 
-function EntityList({ connectionId, rows }: { connectionId: string; rows: EntityRow[] }) {
+function EntityList({ organizationId, rows }: { organizationId: string; rows: EntityRow[] }) {
   return (
     <div className="surface overflow-hidden">
       {rows.map((entity, i) => (
         <Link
           key={entity.id}
-          href={href({ connectionId, entityId: entity.id })}
+          href={href({ organizationId, entityId: entity.id })}
           className="list-row-enter flex items-center gap-3 px-4 py-3 no-underline text-[var(--ink)] border-t border-[var(--rule)] first:border-t-0 transition-colors duration-150 hover:bg-[rgba(var(--ink-rgb),0.025)]"
           style={{ ["--row-i" as string]: i }}
         >
@@ -235,24 +252,27 @@ function EntityList({ connectionId, rows }: { connectionId: string; rows: Entity
 }
 
 /**
- * An organization with no books in it.
+ * No books yet.
  *
- * Says WHY rather than only what, because the commonest way to land here is
- * having opened a fresh organization on a deployment that is full of other
- * people's — an organization is Ledger's tenant boundary, and nothing on screen
- * would otherwise suggest that the entities you know exist are simply somewhere
- * this key cannot see.
+ * An offer rather than an instruction. An earlier cut of this named the API
+ * call to make — true, and useless to the person it was shown to, who had just
+ * signed up and had no terminal open. The API is still there for the agent;
+ * this is the screen a person is on.
  */
 function EmptyOrganization() {
   return (
     <div className="surface px-4 py-3.5">
-      <p className="m-0 text-[13.5px]">No entities in this organization yet.</p>
-      <p className="subtle m-0 mt-1">
-        Open a set of books with <code className="text-[12px]">POST /v1/entities</code>, or point an
-        agent at it. If you expected to see books that already exist on this deployment, they
-        belong to a different organization — you need that organization&rsquo;s API key, not a
-        newly created one.
+      <p className="m-0 text-[13.5px]">No books here yet.</p>
+      <p className="subtle m-0 mt-1 mb-3">
+        A set of books is one company: one country, one currency, one chart of accounts. An agent
+        can open one with <code className="text-[12px]">POST /v1/entities</code>; so can you.
       </p>
+      <Link
+        href={`${NEW}?first=1`}
+        className="btn-primary inline-flex items-center h-8 px-3.5 rounded-lg text-[13px] font-medium no-underline"
+      >
+        Open a set of books
+      </Link>
     </div>
   );
 }

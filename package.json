@@ -19,14 +19,20 @@
   },
   "scripts": {
     "setup": "node scripts/setup.mjs",
-    "dev": "convex dev",
+    "dev": "node scripts/dev.mjs",
+    "dev:engine": "convex dev",
     "deploy": "convex deploy",
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "node scripts/e2e.mjs",
-    "typecheck": "tsc --noEmit"
+    "e2e:auth": "node scripts/auth-e2e.mjs",
+    "typecheck": "tsc --noEmit",
+    "e2e:mcp": "node scripts/mcp-e2e.mjs"
   },
   "dependencies": {
+    "@auth/core": "^0.37.0",
+    "@brain/convex": "file:../brain-convex",
+    "@convex-dev/auth": "^0.0.80",
     "convex": "^1.31.0"
   },
   "devDependencies": {

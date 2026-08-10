@@ -18,22 +18,31 @@ import {
 } from "lucide-react";
 import { Gear } from "@phosphor-icons/react";
 import { useQuery } from "convex/react";
-import { api } from "@/convex/_generated/api";
+import { api } from "@ledger/_generated/api";
 
 import { EntityAvatar } from "@/components/LedgerMark";
+import { Composer } from "@/components/ledger/Composer";
 import {
-  useConnection,
-  useConnections,
+  useOrganization,
+  useOrganizations,
   useEntities,
   useEntityId,
   useLedger,
 } from "@/lib/ledger/client";
-import { CHOOSE, CONNECT, api as apiPath, href } from "@/lib/ledger/paths";
+import {
+  CHOOSE,
+  NEW,
+  SESSIONS,
+  SESSIONS_IN_SIDEBAR,
+  api as apiPath,
+  href,
+} from "@/lib/ledger/paths";
 import { SOLO } from "@/lib/ledger/mode";
-import type { Overview } from "@/lib/ledger/types";
+import type { AgentSession, Overview, Page as PageEnvelope } from "@/lib/ledger/types";
 import { NavTransitionProvider, PageTransition, useNav } from "./PageTransition";
 import { ConfirmProvider } from "./Confirm";
-import { SECTION_ICONS, type PhosphorIcon } from "./sections";
+import { CommandPaletteProvider, SearchRow } from "./CommandPalette";
+import { NAV, isGroup, type NavItem, type NavRow } from "./nav";
 import {
   Sidebar,
   SidebarContent,
@@ -66,59 +75,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-
-type NavItem = { to: string; label: string; icon: PhosphorIcon };
-// One level of nesting, and no more: a row either goes somewhere or opens to
-// rows that do. A group that could hold another group is a file tree, and a nav
-// you have to navigate is not a nav.
-type NavRow = NavItem | { label: string; icon: PhosphorIcon; children: NavItem[] };
-
-const isGroup = (row: NavRow): row is Extract<NavRow, { children: NavItem[] }> => "children" in row;
-
-// The nav answers ONE question — "what is in these books" — and the ordering is
-// the order a bookkeeper's day runs in, not the order the API documents.
-//
-// The six flat rows are the DAILY surface: what you owe, what you're owed, what
-// moved, and the bank feed that has to be cleared. The two folded groups are
-// what you produce (reports) and what you maintain (records) — you open a chart
-// of accounts when something is wrong with it, and a page you reach twice a
-// month should not cost the same as one you reach twice an hour.
-//
-// Reports is a group rather than one page with tabs because each of the seven
-// is a document somebody links to, prints, or leaves open beside their work.
-const NAV: NavRow[] = [
-  { to: "", label: "Overview", icon: SECTION_ICONS.overview },
-  { to: "/invoices", label: "Invoices", icon: SECTION_ICONS.invoices },
-  { to: "/bills", label: "Bills", icon: SECTION_ICONS.bills },
-  { to: "/payments", label: "Payments", icon: SECTION_ICONS.payments },
-  { to: "/expenses", label: "Expenses", icon: SECTION_ICONS.expenses },
-  { to: "/journal", label: "Journal", icon: SECTION_ICONS.journal },
-  { to: "/banking", label: "Banking", icon: SECTION_ICONS.banking },
-  {
-    label: "Reports",
-    icon: SECTION_ICONS.reports,
-    children: [
-      { to: "/reports/income-statement", label: "Income statement", icon: SECTION_ICONS.incomeStatement },
-      { to: "/reports/balance-sheet", label: "Balance sheet", icon: SECTION_ICONS.balanceSheet },
-      { to: "/reports/cash-flow", label: "Cash flow", icon: SECTION_ICONS.cashFlow },
-      { to: "/reports/trial-balance", label: "Trial balance", icon: SECTION_ICONS.trialBalance },
-      { to: "/reports/general-ledger", label: "General ledger", icon: SECTION_ICONS.generalLedger },
-      { to: "/reports/ar-aging", label: "Receivables ageing", icon: SECTION_ICONS.arAging },
-      { to: "/reports/ap-aging", label: "Payables ageing", icon: SECTION_ICONS.apAging },
-    ],
-  },
-  {
-    label: "Records",
-    icon: SECTION_ICONS.records,
-    children: [
-      { to: "/accounts", label: "Chart of accounts", icon: SECTION_ICONS.accounts },
-      { to: "/parties", label: "Customers & vendors", icon: SECTION_ICONS.parties },
-      { to: "/tax-codes", label: "Tax codes", icon: SECTION_ICONS.taxCodes },
-      { to: "/documents", label: "Documents", icon: SECTION_ICONS.documents },
-      { to: "/audit-log", label: "Audit log", icon: SECTION_ICONS.auditLog },
-    ],
-  },
-];
 
 // A nav row is active on its own page AND on anything nested under it, so an
 // invoice's detail page keeps "Invoices" lit. The "/" boundary check rather
@@ -240,23 +196,37 @@ function NavGroup({
 }
 
 /**
- * How many bank lines are still unclassified.
+ * The two counts in the nav, and only those two.
  *
- * The only count in the nav, and it is the right one to have: clearing the bank
- * feed is the work that gates every report being true, and it is the one number
- * that means "there is something to do" rather than "there is something here".
- * Renders nothing at zero — a badge sitting permanently at 0 is how a badge
- * stops meaning anything.
+ * Both mean "there is something to DO" rather than "there is something here",
+ * which is the test a badge has to pass: bank lines still unclassified are the
+ * work that gates every report being true, and open requests are the work that
+ * is waiting on the reader personally. A count beside a row that is merely
+ * populated — invoices, parties — is how a badge stops meaning anything, so
+ * there isn't one.
  *
- * It rides on the overview rather than a call of its own, because that response
- * already carries it and the Overview page is fetching it anyway — so this is
- * free from the cache on every page after the first.
+ * Both ride on the overview rather than a call of its own, because that
+ * response already carries them and the Overview page is fetching it anyway —
+ * so this is free from the cache on every page after the first.
+ *
+ * Messages counts `waiting_on_client` and NOT every open thread: a conversation
+ * the reader has already answered is not something they owe, and badging it
+ * would ask them to act on their own bookkeeper's backlog.
  */
-function UnclearedBankLines({ entityId }: { entityId: string }) {
-  const { data } = useLedger<Overview>(apiPath(entityId, "/overview"));
-  const n = data?.books_health?.unmatched_bank_transactions ?? 0;
+const BADGES: Record<string, { of: (h: NonNullable<Overview["books_health"]>) => number; color: string }> = {
+  "/messages": { of: (h) => h.waiting_on_client, color: "var(--indigo)" },
+  "/banking": { of: (h) => h.unmatched_bank_transactions, color: "var(--amber)" },
+};
+
+function NavBadge({ entityId, to }: { entityId: string; to: string }) {
+  const badge = BADGES[to];
+  const { data } = useLedger<Overview>(badge ? apiPath(entityId, "/overview") : null);
+  if (!badge) return null;
+  const n = data?.books_health ? badge.of(data.books_health) : 0;
+  // Renders nothing at zero — a badge sitting permanently at 0 is noise, and
+  // on this row it would be worse than noise: it would say somebody is waiting.
   if (!n) return null;
-  return <SidebarMenuBadge className="text-[var(--amber)]">{n}</SidebarMenuBadge>;
+  return <SidebarMenuBadge style={{ color: badge.color }}>{n}</SidebarMenuBadge>;
 }
 
 // The collapse control. Expanded it sits at the right end of the header row;
@@ -290,13 +260,14 @@ const SWITCHER_BOX =
  * figure on every page — is about one company, and a person doing three
  * companies' books needs that stated permanently, not discoverable.
  *
- * It switches ENTITY at the top and CONNECTION in a submenu underneath, in that
- * order, because switching company happens many times a day and switching
- * ledger deployment happens twice a year.
+ * It switches COMPANY at the top and ORGANIZATION in a submenu underneath, in
+ * that order, because switching company happens many times a day and crossing
+ * into another organization — somebody else's books, that you were invited to —
+ * happens rarely and to few people.
  */
 function EntitySwitcher() {
-  const connection = useConnection();
-  const connections = useConnections();
+  const organization = useOrganization();
+  const organizations = useOrganizations();
   const entityId = useEntityId();
   const { entities } = useEntities();
   const { leaveTo } = useNav();
@@ -305,7 +276,7 @@ function EntitySwitcher() {
   // collapsing them makes the fallback name the truth for a round trip — so
   // every reload would write a placeholder into the corner and then replace it.
   // A name we don't know yet is a skeleton.
-  if (!connection || entities === undefined) {
+  if (!organization || entities === undefined) {
     return (
       <div className={SWITCHER_BOX} aria-hidden>
         <span className="w-[26px] h-[26px] shrink-0 rounded-[7px] bg-[rgba(var(--ink-rgb),0.08)] animate-pulse" />
@@ -332,14 +303,17 @@ function EntitySwitcher() {
             <span className="block text-[14px] font-semibold tracking-[-0.01em] truncate leading-tight">
               {name}
             </span>
-            {/* The organization, small, under the company. Two labels because
-                the question "which books" has two halves once somebody keeps
-                more than one connection — and finding out you filed against the
-                staging deployment afterwards is not recoverable. In SOLO there
-                is exactly one ledger and the second line would be a constant. */}
-            {!SOLO && (
+            {/* The organization, small, under the company — but ONLY for
+                somebody who is in more than one. The question "which books" has
+                two halves for an accountant who has been invited into a
+                client's, and finding out afterwards that you filed against the
+                wrong one is not recoverable. For everybody else the second line
+                is their own organization, named after the first company they
+                opened, sitting under the company name: a label that says the
+                same word twice and introduces a concept to no end. */}
+            {!SOLO && (organizations?.length ?? 0) > 1 && (
               <span className="block text-[11px] text-[var(--steel)] truncate leading-tight">
-                {connection.name}
+                {organization.name}
               </span>
             )}
           </span>
@@ -348,11 +322,13 @@ function EntitySwitcher() {
       </DropdownMenuTrigger>
 
       <DropdownMenuContent align="start" className="min-w-[280px]">
-        {!SOLO && <DropdownMenuLabel className="truncate">{connection.name}</DropdownMenuLabel>}
+        {!SOLO && (organizations?.length ?? 0) > 1 && (
+          <DropdownMenuLabel className="truncate">{organization.name}</DropdownMenuLabel>
+        )}
         {entities.map((entity) => (
           <DropdownMenuItem
             key={entity.id}
-            onSelect={() => leaveTo(href({ connectionId: connection._id, entityId: entity.id }))}
+            onSelect={() => leaveTo(href({ organizationId: organization.id, entityId: entity.id }))}
           >
             <EntityAvatar name={entity.name} id={entity.id} size={20} />
             <span className="flex-1 min-w-0">
@@ -367,10 +343,10 @@ function EntitySwitcher() {
 
         <DropdownMenuSeparator />
         {/* There is nobody to share with when there are no accounts. */}
-        {!SOLO && connection.role === "admin" && (
+        {!SOLO && organization.capabilities.includes("members.manage") && (
           <DropdownMenuItem
             onSelect={() =>
-              leaveTo(href({ connectionId: connection._id, entityId: entityId ?? "" }, "/settings/members"))
+              leaveTo(href({ organizationId: organization.id, entityId: entityId ?? "" }, "/settings/members"))
             }
           >
             <Users className="w-4 h-4" />
@@ -379,35 +355,32 @@ function EntitySwitcher() {
         )}
         <DropdownMenuItem
           onSelect={() =>
-            leaveTo(href({ connectionId: connection._id, entityId: entityId ?? "" }, "/settings"))
+            leaveTo(href({ organizationId: organization.id, entityId: entityId ?? "" }, "/settings"))
           }
         >
           <Settings className="w-4 h-4" />
           Ledger settings
         </DropdownMenuItem>
 
-        {/* Switching deployment is LAST and behind a submenu, because it is the
-            rare act. An earlier cut had every connection's entities flattened
-            into one list; two companies with the same name in two organizations
-            made that list a guessing game. */}
-        {!SOLO && (connections?.length ?? 0) > 1 && (
+        {/* Crossing organizations is LAST and behind a submenu, because it is
+            the rare act — and it appears at all only for the people it is true
+            of, which is anyone who has been invited into books that are not
+            their own. An earlier cut flattened every organization's companies
+            into one list; two companies with the same name in two of them made
+            that list a guessing game. */}
+        {!SOLO && (organizations?.length ?? 0) > 1 && (
           <>
             <DropdownMenuSeparator />
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
                 <ArrowLeftRight className="w-4 h-4" />
-                Switch ledger
+                Other organizations
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="min-w-[240px]">
-                {connections?.map((c) => (
-                  <DropdownMenuItem key={c._id} onSelect={() => leaveTo(`${CHOOSE}?c=${c._id}`)}>
-                    <span className="flex-1 min-w-0">
-                      <span className="block text-[13px] truncate">{c.name}</span>
-                      <span className="block text-[11px] text-[var(--steel)] truncate">
-                        {c.baseUrl.replace(/^https?:\/\//, "")}
-                      </span>
-                    </span>
-                    {c._id === connection._id && (
+                {organizations?.map((o) => (
+                  <DropdownMenuItem key={o.id} onSelect={() => leaveTo(`${CHOOSE}?c=${o.id}`)}>
+                    <span className="flex-1 min-w-0 text-[13px] truncate">{o.name}</span>
+                    {o.id === organization.id && (
                       <Check className="w-3.5 h-3.5 text-[var(--cyan)] shrink-0" />
                     )}
                   </DropdownMenuItem>
@@ -416,12 +389,16 @@ function EntitySwitcher() {
             </DropdownMenuSub>
           </>
         )}
-        {!SOLO && (
+        {/* Adding a COMPANY, in both shapes — there is no deployment to attach
+            and no organization to open, so the only thing left to add is
+            another set of books. Last, because it is rare, and shown to solo
+            too: one person keeping two companies is the ordinary case there. */}
+        {organization.capabilities.includes("entities.create") && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => leaveTo(CONNECT)}>
+            <DropdownMenuItem onSelect={() => leaveTo(NEW)}>
               <Plus className="w-3.5 h-3.5" />
-              Connect another ledger
+              Add a company
             </DropdownMenuItem>
           </>
         )}
@@ -439,8 +416,8 @@ function AccountFooter() {
 
 function SoloFooter() {
   const entityId = useEntityId();
-  const connection = useConnection();
-  const scope = connection && entityId ? { connectionId: connection._id, entityId } : null;
+  const organization = useOrganization();
+  const scope = organization && entityId ? { organizationId: organization.id, entityId } : null;
   return (
     <SidebarMenuButton
       tooltip="Settings"
@@ -490,11 +467,96 @@ function SignedInFooter() {
   );
 }
 
+/**
+ * Where a session stands, as one glyph in a 12px slot.
+ *
+ * A word would be better prose and worse here: the rows are titles, the titles
+ * are long, and a status that costs six characters of a truncated title is a
+ * status that made the list harder to read. The colours are the ones the rest
+ * of the app already uses for the same three ideas.
+ */
+function SessionDot({ status }: { status: AgentSession["status"] }) {
+  const tone =
+    status === "running"
+      ? "var(--indigo)"
+      : status === "completed"
+        ? "var(--sage)"
+        : status === "expired"
+          ? "var(--amber)"
+          : "var(--red)";
+  return (
+    <span
+      aria-hidden
+      className={`w-1.5 h-1.5 shrink-0 rounded-full ${status === "running" ? "animate-pulse" : ""}`}
+      style={{ background: tone }}
+    />
+  );
+}
+
+/**
+ * Every session on these books, newest first.
+ *
+ * IT IS THE FLEXIBLE ROW IN THE SIDEBAR — `flex-1 min-h-0` with its own
+ * scroller — so that a hundred sessions scroll here instead of pushing the
+ * account footer off the bottom of the window.
+ *
+ * There is no "New session" control above it, and no composer behind the
+ * Sessions row either: the box is docked at the bottom of whatever screen you
+ * are on, so starting one is never somewhere you have to go first.
+ *
+ * A SHORT PAGE, not all of them. The sidebar answers "what have I asked lately";
+ * the Sessions page itself is where somebody goes to find one from March.
+ */
+function SessionList({
+  base,
+  entityId,
+  pathname,
+}: {
+  base: string;
+  entityId: string;
+  pathname: string;
+}) {
+  const { data } = useLedger<PageEnvelope<AgentSession>>(apiPath(entityId, SESSIONS));
+  const sessions = (data?.data ?? []).slice(0, SESSIONS_IN_SIDEBAR);
+  // Nothing at all until there is something to show. An empty labelled group is
+  // a permanent piece of furniture explaining its own emptiness.
+  if (sessions.length === 0) return null;
+
+  return (
+    <SidebarGroup className="min-h-0 flex-1 group-data-[collapsible=icon]:hidden">
+      <SidebarGroupLabel>Sessions</SidebarGroupLabel>
+      <SidebarGroupContent className="min-h-0 overflow-y-auto">
+        <SidebarMenu>
+          {sessions.map((session, i) => {
+            const to = `${base}/sessions/${session.id}`;
+            return (
+              <SidebarMenuItem
+                key={session.id}
+                className="list-row-enter"
+                style={{ ["--row-i" as string]: i }}
+              >
+                <SidebarMenuButton
+                  isActive={pathname === to}
+                  tooltip={session.title}
+                  render={<Link href={to} />}
+                >
+                  <SessionDot status={session.status} />
+                  <span className="min-w-0 flex-1 truncate">{session.title}</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            );
+          })}
+        </SidebarMenu>
+      </SidebarGroupContent>
+    </SidebarGroup>
+  );
+}
+
 function AppSidebar() {
   const pathname = usePathname();
-  const connection = useConnection();
+  const organization = useOrganization();
   const entityId = useEntityId();
-  const base = connection && entityId ? href({ connectionId: connection._id, entityId }) : "";
+  const base = organization && entityId ? href({ organizationId: organization.id, entityId }) : "";
 
   return (
     <Sidebar collapsible="icon" variant="inset">
@@ -503,7 +565,23 @@ function AppSidebar() {
         <SidebarToggle className="group-data-[state=collapsed]:absolute group-data-[state=collapsed]:inset-0 group-data-[state=collapsed]:m-auto group-data-[state=collapsed]:opacity-0 group-data-[state=collapsed]:group-hover:opacity-100" />
       </SidebarHeader>
       <SidebarContent>
-        <SidebarGroup>
+        {/* Above the "Books" label and outside the group, because it is not one
+            of the books' sections — it is the way to all of them at once. First,
+            because a keyboard shortcut nobody can see is a shortcut nobody
+            uses. */}
+        <SidebarGroup className="shrink-0 pb-0">
+          <SidebarGroupContent>
+            <SidebarMenu>
+              <SidebarMenuItem>
+                <SearchRow />
+              </SidebarMenuItem>
+            </SidebarMenu>
+          </SidebarGroupContent>
+        </SidebarGroup>
+        {/* `shrink-0`: the nav is a fixed list and the session list below is the
+            flexible one. Without this, opening a Reports group would squeeze
+            the sessions rather than scroll them. */}
+        <SidebarGroup className="shrink-0">
           <SidebarGroupLabel>Books</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
@@ -520,13 +598,14 @@ function AppSidebar() {
                       <row.icon weight={isActive(pathname, base, row.to) ? "fill" : "duotone"} />
                       <span className="min-w-0 flex-1 truncate">{row.label}</span>
                     </SidebarMenuButton>
-                    {row.to === "/banking" && entityId && <UnclearedBankLines entityId={entityId} />}
+                    {entityId && <NavBadge entityId={entityId} to={row.to} />}
                   </SidebarMenuItem>
                 ),
               )}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
+        {entityId && <SessionList base={base} entityId={entityId} pathname={pathname} />}
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
@@ -540,7 +619,13 @@ function AppSidebar() {
   );
 }
 
-/** The shell: the sidebar, and one surface beside it. */
+/** The shell: the sidebar, one surface beside it, and the box you ask in.
+ *
+ *  The composer is docked HERE rather than on a page, so that asking for
+ *  something never costs a navigation — see `components/ledger/Composer.tsx`.
+ *  It is a sibling of the transition, not inside it, because it does not belong
+ *  to the page: fading it out and back on every link would make a permanent
+ *  fixture flicker, and a half-typed draft would go with it. */
 function Shell({ children }: { children: ReactNode }) {
   return (
     <SidebarProvider style={{ background: "var(--paper-deep)", color: "var(--ink)" }}>
@@ -550,6 +635,7 @@ function Shell({ children }: { children: ReactNode }) {
         style={{ minWidth: 0, display: "flex", flexDirection: "column" }}
       >
         <PageTransition>{children}</PageTransition>
+        <Composer />
       </SidebarInset>
     </SidebarProvider>
   );
@@ -562,7 +648,13 @@ export function AppShell({ children }: { children: ReactNode }) {
           starts the fade happens in one and the fade in the other. */}
       <NavTransitionProvider>
         <ConfirmProvider>
-          <Shell>{children}</Shell>
+          {/* Inside the transition provider, because picking a result NAVIGATES
+              and the fade belongs to that navigation; outside the shell,
+              because ⌘K is answered from anywhere on the page and the sidebar's
+              own row opens the same one dialog. */}
+          <CommandPaletteProvider>
+            <Shell>{children}</Shell>
+          </CommandPaletteProvider>
         </ConfirmProvider>
       </NavTransitionProvider>
     </TooltipProvider>
