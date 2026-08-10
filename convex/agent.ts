@@ -29,9 +29,10 @@
 import { v } from "convex/values";
 import { Brain, type BrainStatus } from "@brain/convex";
 import { components, internal } from "./_generated/api";
-import { internalAction, internalMutation, internalQuery } from "./_generated/server";
+import { internalAction, internalMutation, internalQuery, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import { createFunctionHandle } from "convex/server";
+import { requireMember, requireUser } from "./model/session";
 
 const brain = new Brain(components.brain);
 
@@ -336,5 +337,97 @@ export const sweep = internalAction({
     // delivered and whose poll went missing.
     await brain.sweep(ctx);
     return { delivered: outstanding.length };
+  },
+});
+
+// ------------------------------------------------------------------- the live view
+
+/**
+ * A running session, pushed rather than polled.
+ *
+ * THE ONE PLACE THIS APP'S UI READS SOMETHING BOOKS-ADJACENT OVER THE SESSION
+ * DOOR, and it is deliberate. The screen used to re-read `/v1` every three
+ * seconds, which is how long an answer sat there looking like it had not
+ * arrived. A subscription is the right tool for exactly this — state that
+ * changes without the reader doing anything — and Convex gives it for free now
+ * that the app and the books are one deployment.
+ *
+ * IT IS NOT A SECOND SOURCE OF TRUTH. It returns liveness — the status, and the
+ * turns so far — so a screen can show the conversation filling in. The recorded
+ * session, the thing an auditor reads, is still `GET /v1/entities/{e}/sessions/
+ * {id}` and still the only way to get it. Nothing here is readable that the API
+ * does not also answer; what differs is that this arrives the moment it changes.
+ *
+ * TURNS COME FROM THE COMPONENT, not from `agentSessions.transcript`, because
+ * the component has them WHILE the run is going — mirrored a turn at a time —
+ * where the session row only gets them at the end. That is the difference
+ * between watching an agent work and waiting for it to finish.
+ */
+export const watch = query({
+  args: { sessionId: v.string() },
+  returns: v.union(
+    v.object({
+      status: v.string(),
+      pending: v.boolean(),
+      costUsd: v.optional(v.number()),
+      turns: v.array(
+        v.object({
+          role: v.string(),
+          text: v.string(),
+          isError: v.optional(v.boolean()),
+          at: v.string(),
+        }),
+      ),
+    }),
+    v.null(),
+  ),
+  handler: async (ctx, { sessionId }) => {
+    // Signed in FIRST, before anything is looked up. Ordering matters here: with
+    // the lookup first, a stranger got `null` for an id that does not exist and
+    // an error for one that does, which is an oracle for guessing session ids.
+    await requireUser(ctx);
+
+    const session = await ctx.db
+      .query("agentSessions")
+      .withIndex("by_public_id", (q) => q.eq("publicId", sessionId))
+      .unique();
+    if (!session) return null;
+
+    // And a member of the organization these books belong to. NOT thrown, unlike
+    // everywhere else this check appears: a session belonging to somebody else
+    // must be indistinguishable from one that was never there, and an error that
+    // says "no such organization" has already answered the question. To a caller
+    // who may not see it, it does not exist.
+    const entity = await ctx.db.get(session.entityId);
+    if (!entity) return null;
+    try {
+      await requireMember(ctx, entity.organizationId);
+    } catch {
+      return null;
+    }
+
+    // Before the component has been told about it there is nothing to mirror,
+    // and the recorded turns are all there is.
+    const live = session.brainComponentId
+      ? await brain.messages(ctx, session.brainComponentId)
+      : [];
+    const turns = live.length
+      ? live.map((t) => ({ role: t.role, text: t.text, isError: t.isError, at: t.at }))
+      : (session.transcript ?? []).map((t) => ({
+          role: t.role,
+          text: t.text,
+          isError: t.isError,
+          at: t.at,
+        }));
+
+    return {
+      status: session.status,
+      // A question written down and not yet delivered. The screen says "working"
+      // either way, but the two are not the same thing and a debugger wants to
+      // know which.
+      pending: Boolean(session.pendingPrompt),
+      costUsd: session.costUsd,
+      turns,
+    };
   },
 });

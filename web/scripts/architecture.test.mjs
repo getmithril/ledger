@@ -44,8 +44,35 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
  *                   them. It needs the session cookie, and the decision is
  *                   worth a real page rather than HTML assembled in an HTTP
  *                   handler.
+ *
+ *  And one that is NOT about "before somebody has a key", which is why it gets
+ *  its own paragraph rather than a line in the list above:
+ *
+ *    agent          `agent.watch` only — a subscription to a running session,
+ *                   so the screen shows the agent's turns as they arrive
+ *                   instead of a few seconds after.
+ *
+ *  The rule it bends is worth stating plainly. Everything else here is
+ *  identity; this is books-adjacent. It is allowed because a subscription is
+ *  the right tool for state that changes while nobody is doing anything, and
+ *  polling `/v1` for it was the thing that made the product feel dead — a
+ *  finished answer sitting on screen as "working" for three seconds.
+ *
+ *  It does NOT weaken the reason this test exists. `agent.watch` returns
+ *  liveness, not the record: the session an auditor reads is still
+ *  `GET /v1/entities/{e}/sessions/{id}` and still the only way to get it, so
+ *  `/v1` gains no gap this fills. If a second live query ever wants in, that is
+ *  the question to ask it — does the API already answer this, or is this the
+ *  UI quietly growing a private one?
  */
-const SESSION_DOOR = new Set(["auth", "users", "organizations", "invitations", "oauth"]);
+const SESSION_DOOR = new Set([
+  "auth",
+  "users",
+  "organizations",
+  "invitations",
+  "oauth",
+  "agent",
+]);
 
 const SEARCH = ["app", "components", "lib", "middleware.ts"];
 

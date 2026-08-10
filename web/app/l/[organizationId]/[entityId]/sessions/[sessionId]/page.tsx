@@ -7,18 +7,19 @@
 // messages screen does it that way: "which of these did I write" has to be
 // answerable without reading a word.
 //
-// NOTHING STREAMS. The agent host answers when it is done, so while a run is in
-// flight this screen has exactly two honest things to show: that it is working,
-// and how long for. A fake progress bar over an unknown duration would be
-// worse than the clock, which is at least true.
+// TURNS ARRIVE AS THEY HAPPEN, over a subscription (`agent.watch`) rather than a
+// poll. The agent host still answers a TURN when it is done — there is no
+// token-by-token stream — but a long run says several things on the way, and
+// waiting until the end to show any of them is what made this screen feel dead.
+// Within a turn there are still exactly two honest things to show: that it is
+// working, and how long for. A fake progress bar over an unknown duration would
+// be worse than the clock, which is at least true.
 //
-// The polling is here rather than in a store because this is the only screen
-// that cares. Leave the page while a run is going and nothing is lost: the
-// session is recorded, the run keeps going, and coming back picks it up — which
-// is the whole reason the answer is written to Ledger rather than held in the
-// tab that asked for it.
+// Leave the page while a run is going and nothing is lost — the session is
+// recorded and the deployment drives it, not this tab. That is the whole reason
+// the answer is written to Ledger rather than held in the browser that asked.
 
-import { use, useState } from "react";
+import { use, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft } from "@phosphor-icons/react";
 import {
@@ -35,7 +36,9 @@ import { SECTION_ICONS } from "@/components/shell/sections";
 import { Loaded } from "@/components/ledger/Loaded";
 import { TableSkeleton } from "@/components/ledger/Table";
 import { Markdown } from "@/components/ledger/Markdown";
-import { Elapsed, SessionChip, useFollowWhileRunning } from "@/components/ledger/Session";
+import { Elapsed, SessionChip } from "@/components/ledger/Session";
+import { useQuery } from "convex/react";
+import { api as ledgerApi } from "@ledger/_generated/api";
 
 export default function SessionPage({
   params,
@@ -51,22 +54,52 @@ export default function SessionPage({
   const result = useLedger<AgentSessionDetail>(path);
   const scope = organization && entityId ? { organizationId: organization.id, entityId } : null;
 
-  useFollowWhileRunning({
-    session: result.data,
-    reload: result.reload,
-    onSettled: () => {
-      result.reload();
-      // The lists in the sidebar and on the index both carry this session's
-      // state, and neither is on this page.
-      if (!entityId) return;
-      invalidate(api(entityId, SESSIONS));
-      // A session that wrote to the books moved every figure on every other
-      // screen. We cannot know which, so the one number the shell shows is
-      // dropped and re-read rather than left saying something that was true
-      // before the agent started.
-      invalidate(api(entityId, "/overview"));
-    },
-  });
+  /**
+   * The live view, pushed.
+   *
+   * `result` is the recorded session over `/v1` — the prompt, the title, the
+   * cost, everything an auditor reads. `live` is a subscription to the same
+   * session's state on the deployment, which arrives the moment it changes:
+   * each turn as the agent produces it, and the status the instant it settles.
+   *
+   * Two sources on one screen is usually a smell. Here it is the split the rest
+   * of this app is built on — the API answers what happened, and this answers
+   * what is happening — and the second one is deliberately incapable of telling
+   * you anything the first will not confirm.
+   */
+  const live = useQuery(
+    ledgerApi.agent.watch,
+    result.data?.status === "running" ? { sessionId } : "skip",
+  );
+
+  const reload = result.reload;
+  const settled = useCallback(() => {
+    reload();
+    // The lists in the sidebar and on the index both carry this session's
+    // state, and neither is on this page.
+    if (!entityId) return;
+    invalidate(api(entityId, SESSIONS));
+    // A session that wrote to the books moved every figure on every other
+    // screen. We cannot know which, so the one number the shell shows is
+    // dropped and re-read rather than left saying something that was true
+    // before the agent started.
+    invalidate(api(entityId, "/overview"));
+  }, [reload, entityId, invalidate]);
+
+  // The transition out of `running`, seen once. The subscription reports it the
+  // instant it happens; this is what turns that into a re-read of the record,
+  // which is where the answer, the cost and the final transcript actually live.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (!live) return;
+    if (live.status === "running") {
+      wasRunning.current = true;
+      return;
+    }
+    if (!wasRunning.current) return;
+    wasRunning.current = false;
+    settled();
+  }, [live, settled]);
 
   return (
     <Page
@@ -86,7 +119,7 @@ export default function SessionPage({
         {(session) => (
           <div className="flex flex-col gap-5">
             <Facts session={session} />
-            <Conversation session={session} />
+            <Conversation session={session} live={live?.turns} />
           </div>
         )}
       </Loaded>
@@ -126,11 +159,23 @@ function Facts({ session }: { session: AgentSessionDetail }) {
   );
 }
 
-function Conversation({ session }: { session: AgentSessionDetail }) {
-  // The stored transcript, with the opening question dropped: the agent host
-  // echoes it back as the first user turn, and rendering it twice would put the
-  // reader's own words on the screen above their own words.
-  const turns = (session.transcript ?? []).filter(
+function Conversation({
+  session,
+  live,
+}: {
+  session: AgentSessionDetail;
+  /** Turns from the subscription, while the run is going. Absent once it has
+   *  settled, at which point the recorded transcript is the better source — it
+   *  is the one that survives a reload. */
+  live?: Array<{ role: string; text: string; isError?: boolean; at: string }>;
+}) {
+  // The live turns while there are any, the stored ones after. Both carry the
+  // opening question back as the first user turn, and rendering it would put
+  // the reader's own words on the screen above their own words.
+  const all = live?.length
+    ? live.map((t) => ({ role: t.role, text: t.text, is_error: t.isError, at: t.at }))
+    : (session.transcript ?? []);
+  const turns = all.filter(
     (t, i) => !(i === 0 && t.role === "user" && t.text.trim() === session.prompt.trim()),
   );
 
