@@ -41,6 +41,7 @@ export function entityOut(e: Doc<"entities">) {
     tax_registered: e.taxRegistered,
     tax_filing_frequency: e.taxFilingFrequency,
     tax_scheme: e.taxScheme,
+    mandate_start_date: e.mandateStartDate,
     address: addressOut(e.address),
     status: e.status,
     external_id: e.externalId,
@@ -421,11 +422,20 @@ export function agentSessionDetailOut(s: Doc<"agentSessions">) {
      *  clears once it has. */
     pending_documents: s.pendingDocuments,
     answer: s.answer,
+    /** Every turn, oldest first — what the agent said AND what it did. `kind`
+     *  tells them apart and is absent on prose, so a caller that only wants the
+     *  conversation reads the rows where it is missing or `"text"` and gets
+     *  exactly what this field returned before the timeline existed. */
     transcript: s.transcript?.map((t) => ({
       role: t.role,
       text: t.text,
       is_error: t.isError,
       at: t.at,
+      kind: t.kind,
+      tool_name: t.toolName,
+      /** Pairs a `tool_use` to the `tool_result` that answered it. */
+      tool_use_id: t.toolUseId,
+      duration_ms: t.durationMs,
     })),
     /** The conversation on the agent host, for a caller that can still reach it
      *  — to poll a run that had not finished, or to open it where it lives. */

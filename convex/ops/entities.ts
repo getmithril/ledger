@@ -9,6 +9,7 @@
 // comparable. The seed is a starting point, not a cage: every account and tax
 // code is editable afterwards, and new ones can be added freely.
 
+import { assertDate } from "../lib/dates";
 import { fail } from "../lib/errors";
 import { newId } from "../lib/ids";
 import { normalizeCurrency } from "../lib/money";
@@ -23,7 +24,8 @@ import type { OpInput } from "./types";
 const CREATE_FIELDS = [
   "name", "legal_name", "jurisdiction", "subdivision", "functional_currency",
   "fiscal_year_end", "accounting_basis", "tax_id", "tax_registered",
-  "tax_filing_frequency", "tax_scheme", "address", "external_id", "seed_chart_of_accounts",
+  "tax_filing_frequency", "tax_scheme", "mandate_start_date", "address", "external_id",
+  "seed_chart_of_accounts",
 ] as const;
 
 export async function createEntity(ctx: WriteCtx, input: OpInput) {
@@ -63,6 +65,13 @@ export async function createEntity(ctx: WriteCtx, input: OpInput) {
       hint: `Available: ${pack.taxSchemes.map((s) => `${s.code} (${s.name})`).join("; ")}.`,
     });
   }
+
+  // The day the books become ours. Optional — see the schema note — but checked
+  // when it is given, because the first session acts on it and a date it cannot
+  // parse is worse than no date at all.
+  const mandateStartDate = body.mandate_start_date
+    ? assertDate(body.mandate_start_date, "mandate_start_date")
+    : undefined;
 
   const fiscalYearEnd = optStr(body, "fiscal_year_end") ?? `${String(pack.defaultFiscalYearEnd.month).padStart(2, "0")}-${String(pack.defaultFiscalYearEnd.day).padStart(2, "0")}`;
   const fyMatch = /^(\d{2})-(\d{2})$/.exec(fiscalYearEnd);
@@ -111,6 +120,7 @@ export async function createEntity(ctx: WriteCtx, input: OpInput) {
       pack.defaultFilingFrequency,
     ),
     taxScheme: taxScheme ?? pack.taxSchemes[0]?.code,
+    mandateStartDate,
     address: readAddress(body.address),
     status: "active",
     counters: {},
@@ -174,7 +184,7 @@ export async function createEntity(ctx: WriteCtx, input: OpInput) {
   await ctx.db.insert("entityDocs", {
     entityId,
     slug: "entity.md",
-    content: initialEntityDoc(name, pack.name, currency, pack.taxLabel),
+    content: initialEntityDoc(name, pack.name, currency, pack.taxLabel, mandateStartDate),
     version: 1,
     updatedAt: ctx.now,
     updatedBy: ctx.actor,
@@ -204,13 +214,24 @@ export async function createEntity(ctx: WriteCtx, input: OpInput) {
   };
 }
 
-function initialEntityDoc(name: string, jurisdiction: string, currency: string, taxLabel: string): string {
+function initialEntityDoc(
+  name: string,
+  jurisdiction: string,
+  currency: string,
+  taxLabel: string,
+  mandateStartDate?: string,
+): string {
   return `# ${name}
 
 ## Basics
 - Jurisdiction: ${jurisdiction}
 - Functional currency: ${currency}
 - Indirect tax: ${taxLabel}
+- Mandate starts: ${
+    mandateStartDate
+      ? `${mandateStartDate} — before that date the figures are the previous bookkeeper's, and what crosses the line is an opening balance rather than something to post`
+      : "_no date agreed. Ask before treating anything as an opening balance._"
+  }
 
 ## What this company does
 _Not yet known. Fill this in — it is the first thing the next session reads._
@@ -279,7 +300,8 @@ export async function getEntity(ctx: ReadCtx, input: OpInput) {
 
 const PATCH_FIELDS = [
   "name", "legal_name", "subdivision", "accounting_basis", "tax_id",
-  "tax_registered", "tax_filing_frequency", "tax_scheme", "address", "status",
+  "tax_registered", "tax_filing_frequency", "tax_scheme", "mandate_start_date",
+  "address", "status",
 ] as const;
 
 export async function updateEntity(ctx: WriteCtx, input: OpInput) {
@@ -328,6 +350,14 @@ export async function updateEntity(ctx: WriteCtx, input: OpInput) {
       });
     }
     patch.taxScheme = scheme;
+  }
+  // Patchable, and deliberately so: a handover date agreed in one meeting is
+  // renegotiated in the next, and the books have to be able to follow. `null`
+  // clears it back to "no date agreed", the same way `tax_id` above clears.
+  if (body.mandate_start_date !== undefined) {
+    patch.mandateStartDate = body.mandate_start_date
+      ? assertDate(body.mandate_start_date, "mandate_start_date")
+      : undefined;
   }
   if (body.address !== undefined) patch.address = readAddress(body.address);
   if (body.status !== undefined) patch.status = enumOf(body, "status", ["active", "archived"] as const);

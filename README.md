@@ -416,6 +416,143 @@ with its allocated share, and the income statement and general ledger take a
 dimension filter. Tagging itself happens where a line is booked, which is the
 API — the UI reads the tags and reports on them.
 
+## Payroll
+
+An optional module, in `convex/payroll/` — see the header of its `index.ts` for
+the five lines that wire it in and the same five that take it back out.
+
+Nothing here computes a wage. Swiss payroll is a Swissdec-certified domain —
+AHV/IV/EO/ALV, UVG, KTG, BVG, Quellensteuer across 26 cantons, ELM declarations,
+recertified every version — and an engine that holds that certification does
+that work. [Ason](https://www.asonpayroll.com) is the one this was written
+against; anything that can report a wage type and a figure fits the same shape.
+
+What is left over is the part no payroll engine has, because it is a fact about
+these books rather than about Swiss law: **which account each figure lands in.**
+Ason's API carries wage type numbers, names, collectors and clusters and no
+general ledger account anywhere in it.
+
+So post the figures, in minor units, positive as the payslip states them:
+
+```bash
+curl -X POST $LEDGER/v1/entities/$E/payroll/runs -H "Authorization: Bearer $KEY" \
+  -d '{"period":"2026-01","totals":{"gross":3200000},
+       "components":[{"code":"1000","amount":800000,"employee":"e1"},
+                     {"code":"5010","amount":42400,"employee":"e1"},
+                     {"code":"6500","amount":757600,"employee":"e1"}]}'
+```
+
+**That works with nothing configured.** Swissdec numbers its wage types to a
+convention — 5010 is the employee's AHV contribution for every Swiss company on
+Ason — so the module ships the convention and each code's `kind` comes from its
+number. What a code cannot supply is the account, and that falls back to the
+roles both charts already carry: `payroll_expense` and `payroll_liabilities`.
+
+That default is deliberately coarse. Everything expensed goes to 5000
+Lohnaufwand and everything owed to 2206, net wages included. It balances and it
+ties on the first sync; a company that keeps 5700 Sozialversicherungsaufwand and
+a separate wages payable says so with two rows:
+
+```bash
+curl -X POST $LEDGER/v1/entities/$E/payroll/wage-types -H "Authorization: Bearer $KEY" \
+  -d '{"code":"9500","name":"AHV Arbeitgeber","kind":"employer_cost","account":"5700"}'
+```
+
+A code **outside** the convention refuses the whole run and is named, because a
+wage type a company invented is a decision rather than a default.
+
+### The five kinds
+
+`kind` is the field that matters and the one that looks strange until you have
+booked a payroll: every engine reports every figure as a positive number, so a
+salary of 8 500 and an AHV deduction of 450 are indistinguishable on the wire.
+The kind is the only thing that says which side each lands on.
+
+Three of the five came out of running this against a real Ason tenant rather
+than out of thinking about it:
+
+- **`employer_cost` is two-sided** — expensed *and* owed, from one figure. Ason
+  reports `EmployerAhvContribution` once; there is no second wage type saying
+  the same money is now due, because in payroll's own model it is both facts at
+  once.
+- **`ignore`** is the majority kind. Ason sends 117 wage types per employee of
+  which about eight are amounts; the rest are bases (`AhvWage`, `AlvWage` and
+  `UvgWage` are gross three times over), totals, and day counts typed as money.
+  Booking them multiplies a month of salary by five.
+- **`net_pay`** is credited to a liability, not to the bank. The bank debit that
+  clears it is matched against the entry from the banking screen, like any other
+  already-booked movement.
+
+The identity they enforce is `earning = deduction + net_pay` — what a person
+earned is what was withheld plus what they were paid. The employer's share is a
+cost and a liability of equal size, so it drops out of both sides.
+
+**Rappenrundung** is handled and named. Swiss payroll rounds the payout to five
+rappen, so 8 000.00 gross less 800.22 withheld is paid as 7 199.80 and the month
+misses itself by two rappen. That books to 6960 Rundungsdifferenzen as its own
+line, and a difference larger than five rappen per employee is **refused** —
+which is what keeps it a rounding line rather than a plug that can quietly
+absorb a wage type nobody mapped.
+
+`totals` is optional and worth sending. It is the engine's own summary — Ason's
+`GrossSalary` collector is computed by a different part of its engine than the
+wage types — so agreeing with it is evidence rather than us agreeing with
+ourselves. The run is refused if the two differ by a rappen.
+
+### The connector
+
+`connectors/ason/` reads a tenant's computed results and posts them. Read-only
+against Ason — every call is a GET — so the unattended path cannot alter a
+payroll, whatever else the token is allowed to do.
+
+```bash
+npm run sync:ason -- --entity ent_… --dry-run
+```
+
+One command against a fresh entity produces a balanced Swiss January. It also
+syncs employees and, more usefully, **what each of them is missing** before they
+can be paid — `missingdata/employees` is the best endpoint in Ason's API, and it
+answers in plain language: *Enter social security number. Upload
+passport/identity card (ID). Enter payment details.*
+
+Every vendor-specific thing lives here rather than in the ledger: the decimal →
+minor-unit conversion, the result-set shape, the OData filters. The ledger takes
+one shape from everybody, which is the same boundary it draws for bank feeds.
+
+### On screen
+
+**Payroll** lists the runs with what each cost the company — gross plus the
+employer's own share, the figure that is on no payslip and in no bank statement.
+A run opens to the identity, the per-employee breakdown and the entry it posted.
+That page is the *books'* record, and it is the only part that is only a record.
+
+The rest of the section **operates the engine**. Paste a token once under
+**Connect Ason** — it is checked against their API before it is stored, and it
+is stored where every other third-party token goes, in this entity's
+credentials, so reading it needs an admin key and every read is audited.
+
+- **Periods** is the month while it is still moving: what it currently adds up
+  to, per employee, with *recalculate*, *close* and *register payout* — each a
+  call to Ason's own API — and *import into the books*, which runs the same
+  connector a cron would and posts the journal entry. Payslips download from
+  the row they belong to; they stay the engine's record and are not copied in.
+- **Employees** hires somebody (four fields: Ason's `Employee` has no more), and
+  each person's page turns their blockers into buttons. Pressing one opens the
+  engine's own form for exactly the case it says is missing — Ason builds the
+  form, including its value types and date rules, so a salary, an AHV number or
+  an absence is entered here without this app knowing what any of them are.
+- **Wage types** is the override screen, which used to be a gap.
+
+Nothing in that list computes a wage. The writes go to `ason.ch`; the only thing
+that lands in these books is a journal entry made of figures that arrived
+already computed. The proxy that holds the token is `web/app/api/ason` — it
+cannot live in the API itself, since a Convex query may not make an outbound
+call, and it should not: the ledger holds credentials and never uses them.
+
+One consequence, stated plainly: driving those screens needs
+`credentials.manage`, because it needs the token. Owners and admins have it;
+bookkeepers do not, and they see the books' record instead.
+
 ## Evidence
 
 Upload the actual PDF, two ways — raw bytes for anything speaking HTTP, base64
@@ -509,6 +646,22 @@ goods sold is checked line by line, as is the fact that both trial balances
 still net to zero afterwards. It also uploads a real PDF and compares the bytes
 that come back, and checks that a dimensional P&L sums to the plain one.
 
+`npm run e2e:ason` — 42 assertions driving the connector end to end: real
+Ledger over real HTTP, Ason served from responses **recorded from a live sandbox
+tenant**. Those recordings are the point. A hand-written mock would not have had
+117 wage types per employee, three bases all equal to gross, a day count typed
+as money, or a payout four rappen away from what the components add up to — and
+every one of those cost a design change. The connector has also been run against
+the live sandbox: a real January posted a real journal entry that ties.
+
+`npm run e2e:payroll` — 113 assertions for the payroll module, kept separate so
+that deleting the module deletes its tests rather than leaving a hole in the
+middle of the main suite. It runs one Swiss month for two employees through the
+Ason-shaped import and asserts on the entry: gross to 5000, the employer's share
+to 5700, everything owed to institutions to 2206, net wages to 2000, and the
+trial balance back to zero after the void. It also asserts the rounding line and
+the bound on it.
+
 Several of those assertions exist because onboarding five test clients found
 what they were missing: that a reverse-charge code booked off the bank feed
 produces the identical entry to the same code on a bill, that a customs import
@@ -529,8 +682,12 @@ convex/
   lib/                 money, dates, errors, ids, request parsing
   model/               posting engine, reference resolution, serializers
   ops/                 the operations themselves
+  payroll/             optional module — tables, routes and ops in one directory
+connectors/ason/       reads Ason and posts runs; read-only against their API
 scripts/setup.mjs      the three setup steps as one command
 scripts/e2e.mjs        live end-to-end suite
+scripts/payroll-e2e.mjs      the same, for the payroll module
+scripts/ason-connector-e2e.mjs  the connector, over recorded Ason responses
 web/                   the UI — see web/README.md
 AGENTS.md              the short version, for whatever is driving this
 ```
@@ -574,8 +731,13 @@ is talked to rather than shown figures.
   place to keep somebody's token, not a thing that goes and uses it.
 - **Recurring invoices, invoice delivery, payment reminders.** A raised invoice
   is posted, not sent.
-- **Inventory, payroll, fixed-asset schedules.** The accounts and roles exist;
-  the automation does not.
+- **Inventory and fixed-asset schedules.** The accounts and roles exist; the
+  automation does not.
+- **The EFFECTIVE payroll wage type mapping.** The override screen exists now;
+  what it shows is the handful of rows overriding the shipped Swissdec
+  convention, not what that convention is doing for the other hundred codes. The
+  useful version of the screen puts both in one table, and needs the API to
+  answer "where would 5010 book" for a code nobody has overridden.
 - **FX revaluation at period end.** Rates are applied at transaction date;
   open-balance revaluation is not yet posted.
 

@@ -1,4 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npx convex deploy --cmd 'npm run build'"
+  "installCommand": "npm install && ln -sfn web/node_modules ../node_modules",
+  "buildCommand": "npm run build"
 }

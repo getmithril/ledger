@@ -22,6 +22,7 @@ import * as threads from "../ops/threads";
 import * as tax from "../ops/tax";
 import * as trade from "../ops/trade";
 import { discover, health } from "./discover";
+import { PAYROLL_MUTATION_OPS, PAYROLL_QUERY_OPS } from "../payroll"; // payroll module
 import type { MutationOp, QueryOp } from "../ops/types";
 
 export const QUERY_OPS: Record<string, QueryOp> = {
@@ -97,6 +98,7 @@ export const QUERY_OPS: Record<string, QueryOp> = {
   getAgentSession: sessions.getAgentSession,
   getEntityDoc: status.getEntityDoc,
   listEntityDocVersions: status.listEntityDocVersions,
+  ...PAYROLL_QUERY_OPS, // payroll module
 };
 
 export const MUTATION_OPS: Record<string, MutationOp> = {
@@ -172,4 +174,5 @@ export const MUTATION_OPS: Record<string, MutationOp> = {
   askAgentSession: sessions.askAgentSession,
   recordAgentSession: sessions.recordAgentSession,
   updateEntityDoc: status.updateEntityDoc,
+  ...PAYROLL_MUTATION_OPS, // payroll module
 };

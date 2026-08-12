@@ -37,7 +37,11 @@ export function Landing() {
 
       <div className="relative mx-auto flex min-h-dvh w-full max-w-[1400px] flex-col px-6 py-8 sm:px-10 lg:px-16">
         <header className="flex items-center gap-2.5">
-          <LedgerMark size={26} />
+          {/* White, not `--mark-ink`. This header sits on a photograph, so the
+              appearance the reader chose says nothing about what the mark is
+              standing on — and the word beside it is already white for the same
+              reason. */}
+          <LedgerMark size={26} color="#fff" />
           <span className="text-[15px] font-semibold tracking-[-0.01em] text-white">Ledger</span>
         </header>
 

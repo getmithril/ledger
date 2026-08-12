@@ -11,6 +11,8 @@
 // shape an MCP tool definition needs, so the manifest is the input to the MCP
 // server rather than a second description of the same thing.
 
+import { PAYROLL_ROUTES } from "../payroll/routes"; // payroll module
+
 export type RouteKind = "query" | "mutation";
 
 export type Route = {
@@ -124,6 +126,10 @@ export const ROUTES: Route[] = [
       tax_registered: "false if the entity is below the registration threshold.",
       tax_filing_frequency: "monthly | quarterly | semiannual | annual.",
       tax_scheme: "Jurisdiction scheme code, e.g. CH effective | saldo.",
+      mandate_start_date:
+        "YYYY-MM-DD — the day these books become yours. Before it the figures are the previous " +
+        "bookkeeper's and what crosses the line is an opening balance. Nothing is refused on it; " +
+        "it is a fact about the engagement, not a period lock.",
       address: "{line1, line2, city, region, postal_code, country}.",
       seed_chart_of_accounts: "false to open the books empty instead of seeding the jurisdiction's chart.",
       external_id: "Your own id. Makes creation idempotent.",
@@ -146,6 +152,7 @@ export const ROUTES: Route[] = [
       tax_registered: "false if the entity is below the registration threshold.",
       tax_filing_frequency: "monthly | quarterly | semiannual | annual.",
       tax_scheme: "Jurisdiction scheme code, e.g. CH effective | saldo.",
+      mandate_start_date: "YYYY-MM-DD — the day these books became yours. null clears it.",
       address: "{line1, line2, city, region, postal_code, country}.",
       status: "active | archived.",
     },
@@ -1230,7 +1237,11 @@ export const ROUTES: Route[] = [
       status: "running | completed | failed | expired.",
       answer: "The agent's answer, as prose.",
       error: "Why it ended badly, in the agent host's words.",
-      transcript: "[{ role, text, at, is_error }] — every turn, oldest first.",
+      transcript:
+        "[{ role, text, at, is_error, kind, tool_name, tool_use_id, duration_ms }] — every turn, " +
+        "oldest first. `kind` is text | tool_use | tool_result | thinking | span, and absent " +
+        "means text, so a caller sending only prose sends what it always did. The tool rows are " +
+        "what the agent DID between the things it said; `tool_use_id` pairs a call to its result.",
       agent_chat_id: "The conversation's id on the agent host.",
       agent_run_id: "The turn's id on the agent host.",
       cost_usd: "What the run cost, if the agent host said. Records nothing in the books.",
@@ -1267,6 +1278,11 @@ export const ROUTES: Route[] = [
       include_content: "true to return the full text of each version.",
     },
   },
+
+  // ------------------------------------------------------------- payroll module
+  // Defined in `convex/payroll/routes.ts`. Deleting this line and the import
+  // above removes the whole group from the API and from `GET /v1/discover`.
+  ...PAYROLL_ROUTES,
 ];
 
 /** Accepted everywhere, so no route has to declare them. */

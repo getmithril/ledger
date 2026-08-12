@@ -64,6 +64,9 @@ export type Entity = {
   tax_registered: boolean;
   tax_filing_frequency: string;
   tax_scheme?: string;
+  /** The day these books became ours. Absent means no handover date was
+   *  agreed — which is a different thing from the day they were opened. */
+  mandate_start_date?: string;
   status: string;
   created_at: string;
 };
@@ -435,8 +438,20 @@ export type AgentSessionDetail = AgentSession & {
    *  between "asked" and "being worked on", and both read as working. */
   pending_prompt?: string;
   answer?: string;
-  /** Every turn, oldest first. Absent until the run finishes. */
-  transcript?: Array<{ role: string; text: string; is_error?: boolean; at: string }>;
+  /** Every turn, oldest first — what the agent said AND what it did to get
+   *  there. Absent until the run finishes. `kind` tells the two apart and is
+   *  absent on prose, so reading only the rows without one gives the
+   *  conversation and nothing else. */
+  transcript?: Array<{
+    role: string;
+    text: string;
+    is_error?: boolean;
+    at: string;
+    kind?: string;
+    tool_name?: string;
+    tool_use_id?: string;
+    duration_ms?: number;
+  }>;
   /** Where it lives on the agent host. Nothing in this app can do anything
    *  with these; the screen shows nothing from them. */
   agent?: { chat_id?: string; run_id?: string };

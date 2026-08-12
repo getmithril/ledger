@@ -664,6 +664,35 @@ select:disabled { opacity: .55; cursor: not-allowed; }
   .page-leave, .page-enter { animation: none; }
 }
 
+/* ── The segment that glides ──────────────────────────────────────────────
+   The selected pill in a `ledger/FilterBar.tsx` row is ONE element that slides
+   to the word you clicked, not a background that switches off under one button
+   and on under another.
+
+   Which is the whole point: two segments changing at once reads as two things
+   happening, and a reader has to look for the new one. A single pill travelling
+   between them carries the eye there — the answer to "where did my selection
+   go" is that you watched it go.
+
+   It moves on `transform` rather than `left` so the trip costs a composite and
+   not a layout of the row on every frame; the component measures `offsetLeft`
+   and hands it over as a translate. Width has to be animated for real, but an
+   absolutely positioned box is the only thing it lays out.
+
+   The curve is symmetric — the same ease in as out — because this is one object
+   moving a short, known distance, and a decelerating curve would make a
+   three-word row look like it was arriving from somewhere. 260ms matches the
+   page transition above rather than the 150ms of a hover: the pill is crossing
+   a distance, and the eye has to be able to follow it. */
+.seg-thumb {
+  transition:
+    transform 260ms cubic-bezier(0.65, 0, 0.35, 1),
+    width 260ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .seg-thumb { transition: none; }
+}
+
 /* ── A list arriving ──────────────────────────────────────────────────────
    Rows fade up as the page settles, each one a beat behind the one above it.
 

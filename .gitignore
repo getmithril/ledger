@@ -25,3 +25,8 @@ coverage/
 # Logs
 *.log
 npm-debug.log*
+.vercel
+.env*
+
+# Vercel
+.vercel

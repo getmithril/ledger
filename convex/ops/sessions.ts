@@ -41,10 +41,20 @@
 // previous turn. One question at a time, and never after it expired — both
 // refusals are in `askAgentSession`, with the reasons.
 //
-// `transcript` is still one field on the row rather than a table of its own.
-// That holds while a conversation is tens of turns and each is a paragraph; the
-// day a session is a working day's chat it becomes a table, and nothing in the
-// shape below has to change for it — a turn is already `{ role, text, at }`.
+// `transcript` is still one field on the row rather than a table of its own,
+// and it is now carrying more than it was: a turn is what the agent SAID or how
+// it got there — a tool call, its result, the reasoning between them — with
+// `kind` telling them apart. That is what makes "what did this agent do to my
+// books" answerable from the record rather than only from the audit log, and it
+// is the same argument as keeping the transcript at all: an agent's claim and
+// the evidence for it belong in the same place.
+//
+// It also moves the day this becomes a table a lot closer. A conversation of
+// prose is tens of rows; the same conversation with its machinery is hundreds,
+// and `convex/agent.ts` already trims against a byte budget to keep one session
+// inside one document. When that trimming starts losing things worth keeping,
+// the field becomes a table — and nothing in the shape below has to change for
+// it, because a turn is already a flat record with an `at`.
 
 import type { Doc, Id } from "../_generated/dataModel";
 import { fail } from "../lib/errors";
@@ -60,10 +70,23 @@ import type { OpInput } from "./types";
 const PROMPT_MAX = 100_000;
 const TITLE_MAX = 300;
 const ANSWER_MAX = 400_000;
-/** Enough turns to be the record, few enough that one session cannot be a
- *  denial of service against the row size limit. A run that says more than this
- *  has said the important part long before the cap. */
-const TRANSCRIPT_MAX = 500;
+/**
+ * Enough turns to be the record, few enough that one session cannot be a
+ * denial of service against the row size limit.
+ *
+ * IT COUNTS TOOL CALLS NOW, which is why it is not 500 any more. A turn used to
+ * be a paragraph somebody wrote or read, and a conversation of five hundred of
+ * those is a working week. A turn is now also every call the agent made and
+ * every result it got back — an ordinary reconciliation is a hundred rows — so
+ * at the old cap a session doing real work would run out of transcript after a
+ * handful of questions and start refusing follow-ups. That would be this limit
+ * enforcing something nobody chose.
+ *
+ * Size is bounded separately and better, by `fit` in `convex/agent.ts`, which
+ * trims against a byte budget rather than a row count. This stays as the guard
+ * on the `/v1` write path, where the caller is not us.
+ */
+const TRANSCRIPT_MAX = 4000;
 
 const STATUSES = ["running", "completed", "failed", "expired"] as const;
 type Status = (typeof STATUSES)[number];
@@ -366,7 +389,14 @@ export async function recordAgentSession(ctx: WriteCtx, input: OpInput) {
 
 // ------------------------------------------------------------------ helpers
 
-const TRANSCRIPT_FIELDS = ["role", "text", "is_error", "at"] as const;
+const TRANSCRIPT_FIELDS = [
+  "role", "text", "is_error", "at", "kind", "tool_name", "tool_use_id", "duration_ms",
+] as const;
+
+/** What a turn may be. Open rather than closed — see the schema note: a host
+ *  that grows a sixth kind should widen this record, not be refused by it — but
+ *  named here so a typo is caught rather than stored. */
+const KINDS = ["text", "tool_use", "tool_result", "thinking", "span"] as const;
 
 /** The transcript, checked turn by turn.
  *
@@ -378,6 +408,10 @@ function readTranscript(value: unknown): Array<{
   text: string;
   isError?: boolean;
   at: string;
+  kind?: string;
+  toolName?: string;
+  toolUseId?: string;
+  durationMs?: number;
 }> {
   if (!Array.isArray(value)) {
     fail("invalid_request", "`transcript` must be an array of turns.", {
@@ -398,6 +432,12 @@ function readTranscript(value: unknown): Array<{
       text: str(turn, "text", { max: ANSWER_MAX }),
       isError: turn.is_error === true ? true : undefined,
       at: str(turn, "at", { max: 40 }),
+      // Absent means prose, so an existing caller sending `{role, text, at}`
+      // keeps writing exactly what it always wrote.
+      kind: turn.kind === undefined ? undefined : enumOf(turn, "kind", KINDS),
+      toolName: optStr(turn, "tool_name", { max: 120 }),
+      toolUseId: optStr(turn, "tool_use_id", { max: 120 }),
+      durationMs: optNum(turn, "duration_ms"),
     };
   });
 }

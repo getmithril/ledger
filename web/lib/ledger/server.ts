@@ -110,6 +110,11 @@ export type LedgerCall = {
   path: string;
   method?: string;
   body?: unknown;
+  /** `Idempotency-Key`, for a write that a retry must not do twice. Only the
+   *  payroll import sends one so far: a sync that dies between the POST and its
+   *  response has to retry onto the same run rather than a second month of
+   *  salary, and Ledger answers the original response for a repeated key. */
+  idempotencyKey?: string;
 };
 
 /** Everything a call needs before it can go out, or the failure that stopped
@@ -231,6 +236,7 @@ export async function callLedger(call: LedgerCall): Promise<LedgerResult> {
       headers: {
         ...(key ? { Authorization: `Bearer ${key}` } : {}),
         ...(hasBody ? { "Content-Type": "application/json" } : {}),
+        ...(call.idempotencyKey ? { "Idempotency-Key": call.idempotencyKey } : {}),
       },
       ...(hasBody ? { body: JSON.stringify(call.body) } : {}),
     });

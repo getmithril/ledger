@@ -95,6 +95,33 @@ export function optStr(body: Json, field: string, opts: { max?: number } = {}): 
   return s || undefined;
 }
 
+/** An id that belongs to some other system — a payroll engine's employee id, a
+ *  bank's transaction id, a payrun reference. Always a KEY, never a label.
+ *
+ *  The distinction is worth a validator because getting it wrong fails silently
+ *  and then permanently. An external id is what an upsert MATCHES ON, so a
+ *  caller that sends a description instead of the key does not get an error: it
+ *  gets a second row that no later sync will ever match again. Both rows then
+ *  answer to the same person and neither is complete — and where history is
+ *  derived by joining on this exact value, as payroll history is, it comes back
+ *  empty for both. Nothing downstream can tell which one is real.
+ *
+ *  Whitespace is the tell. Engine keys are uuids, integers and slugs; a value
+ *  with a space in it is a sentence somebody assembled for a human to read. */
+export function requireKeyShape(value: string, field: string): string {
+  if (/\s/.test(value)) {
+    fail("invalid_field", `\`${field}\` must be the other system's id, not a description of the record.`, {
+      field,
+      hint:
+        "Send the key an upsert can match on — the engine's own id, e.g. " +
+        '"dbe62eb4-d938-42ba-a3f4-b496015d260f". A human-readable name belongs in `name`, ' +
+        "`first_name` and `last_name`, which are stored alongside it.",
+      details: { received: value },
+    });
+  }
+  return value;
+}
+
 export function num(body: Json, field: string): number {
   const v = body[field];
   if (typeof v !== "number" || !Number.isFinite(v)) {

@@ -60,7 +60,15 @@ import {
   useLedgerWrite,
   useOrganization,
 } from "@/lib/ledger/client";
-import { SESSIONS, SESSIONS_RESOURCE, api, href, sessionOnScreen } from "@/lib/ledger/paths";
+import {
+  NEW_SESSION,
+  SESSIONS,
+  SESSIONS_RESOURCE,
+  api,
+  href,
+  sessionOnScreen,
+  startingSession,
+} from "@/lib/ledger/paths";
 import type { AgentSessionDetail, ApiErrorBody } from "@/lib/ledger/types";
 import { humanize } from "@/lib/ledger/format";
 import { useNav } from "@/components/shell/PageTransition";
@@ -260,22 +268,35 @@ function IconButton({
 /**
  * ASKING FOR SOMETHING NEW, from anywhere.
  *
- * There is no Sessions page to go to and no composer to find: the box is
- * already on screen, so "New session" is not a destination, it is a caret. This
- * context is the two lines of coordination that makes that true — the sidebar
- * row and ⌘N say "start one", and the box below answers by taking focus.
+ * The box is docked on every screen, so a new session has never needed a page
+ * to be typed on — but "New" is a control, and a control whose whole effect is
+ * a caret moving into a box at the bottom of the window is a control that looks
+ * broken. You press it, the screen does not change, and the one thing that did
+ * change is 700px away from the pointer. So it goes somewhere now: `sessions/new`,
+ * which says what a session is, offers a few openings, and hands the caret to
+ * the same docked box.
  *
- * The one thing that is not just focus: on a session's own page the box
- * CONTINUES that session (see `following`), so starting a new one has to leave
- * that page first. It goes to the entity root, which is the one address in
- * these books that is about no particular record.
+ * The box everywhere ELSE is untouched, and that is the point of docking it —
+ * asking about the bill you are looking at still costs no navigation. This is
+ * the route for when you have not got anything on screen to ask about yet.
+ *
+ * `start` also carries the OPENING, for the suggestions on that screen: what
+ * they do is fill the draft, which only the composer can do to itself.
  */
 type NewSession = {
-  /** Put the reader in a box that will open a new session. */
-  start: () => void;
-  /** The composer, handing over the one thing this needs of it. Null on the
-   *  way out, so a stale editor is never focused. */
-  hold: (focus: (() => void) | null) => void;
+  /** Go to the screen that starts one, and put the reader in the box. With a
+   *  prompt, the box arrives already holding it. */
+  start: (prompt?: string) => void;
+  /** The composer, handing over the two things this needs of it. Null on the
+   *  way out, so a stale editor is never written into. */
+  hold: (box: ComposerBox | null) => void;
+};
+
+/** What the docked box lets the rest of the app do to it, and no more. */
+type ComposerBox = {
+  focus: () => void;
+  /** Replace the draft with this text, caret at the end. */
+  fill: (text: string) => void;
 };
 
 const NewSessionCtx = createContext<NewSession>({ start: () => {}, hold: () => {} });
@@ -290,26 +311,31 @@ export function NewSessionProvider({ children }: { children: ReactNode }) {
 
   /** A ref rather than state: the composer registers once and nothing re-renders
    *  because of it. */
-  const focus = useRef<(() => void) | null>(null);
-  const hold = useCallback((f: (() => void) | null) => {
-    focus.current = f;
+  const composer = useRef<ComposerBox | null>(null);
+  const hold = useCallback((b: ComposerBox | null) => {
+    composer.current = b;
   }, []);
 
-  const start = useCallback(() => {
-    // No box — no entity yet, or a reader who may only read — and then there is
-    // nothing to start. Checked BEFORE the navigation, so the chord never moves
-    // somebody off the session they are reading to no end.
-    const box = focus.current;
-    if (!box) return;
-    if (sessionOnScreen(pathname) && organization && entityId) {
-      leaveTo(href({ organizationId: organization.id, entityId }));
-    }
-    // Immediately, and not after the navigation: the box is docked in the shell
-    // rather than on the page, so it is not going anywhere — and a caret that
-    // waited for a route change would arrive after the reader started typing.
-    // A half-written draft is deliberately left alone; it is theirs.
-    box();
-  }, [pathname, organization, entityId, leaveTo]);
+  const start = useCallback(
+    (prompt?: string) => {
+      // No box — no entity yet, or a reader who may only read — and then there
+      // is nothing to start. Checked BEFORE the navigation, so the chord never
+      // moves somebody off the page they are reading to no end.
+      const box = composer.current;
+      if (!box) return;
+      if (organization && entityId && !startingSession(pathname)) {
+        leaveTo(href({ organizationId: organization.id, entityId }, NEW_SESSION));
+      }
+      // Immediately, and not after the navigation: the box is docked in the
+      // shell rather than on the page, so it is not going anywhere — and a
+      // caret that waited for a route change would arrive after the reader had
+      // started typing. Without a prompt a half-written draft is deliberately
+      // left alone; it is theirs.
+      if (prompt) box.fill(prompt);
+      else box.focus();
+    },
+    [pathname, organization, entityId, leaveTo],
+  );
 
   // ⇧⌘O, on the document, for the same reason ⌘K is: it has to answer from
   // inside the composer's own contenteditable, where "o" is text and "⇧⌘o" is
@@ -374,13 +400,34 @@ export function Composer() {
     setIndex((i) => Math.min(i, Math.max(0, flat.length - 1)));
   }, [flat.length]);
 
-  /** What "New session" and ⌘N do, once there is a box to do it to. The caret
-   *  goes to the END of whatever is already typed, which is where a draft is
-   *  carried on from. */
+  /** What "New session", ⇧⌘O and the openings on `sessions/new` do, once there
+   *  is a box to do it to. The caret goes to the END of whatever is there,
+   *  which is where a draft is carried on from.
+   *
+   *  `fill` REPLACES, because it is only ever reached by clicking a sentence
+   *  that is offered as the thing to send — the same bargain every suggestion
+   *  chip makes. `textContent` is enough for it: a suggestion is words, and the
+   *  badges that make this a contenteditable are only ever built by picking a
+   *  mention. */
   const { hold } = useNewSession();
   useEffect(() => {
-    hold(() => {
-      if (editor.current) focusEnd(editor.current);
+    hold({
+      focus: () => {
+        if (editor.current) focusEnd(editor.current);
+      },
+      fill: (text: string) => {
+        const root = editor.current;
+        if (!root) return;
+        root.textContent = text;
+        setEmpty(false);
+        setQuery(null);
+        // Dropped first, because `focusEnd` leaves a caret that is already
+        // inside the box where it is — and a caret in an EMPTY box that was
+        // just focused counts as inside, which would put it in front of the
+        // sentence we have only this moment written.
+        window.getSelection()?.removeAllRanges();
+        focusEnd(root);
+      },
     });
     return () => hold(null);
   }, [hold]);

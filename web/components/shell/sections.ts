@@ -26,6 +26,7 @@ import {
   Tag,
   TreeStructure,
   Users,
+  UsersThree, // payroll module
   type Icon as PhosphorIcon,
 } from "@phosphor-icons/react";
 
@@ -38,6 +39,7 @@ export type Section =
   | "payments"
   | "expenses"
   | "journal"
+  | "payroll" // payroll module
   | "banking"
   | "reports"
   | "trialBalance"
@@ -71,6 +73,10 @@ export const SECTION_ICONS: Record<Section, PhosphorIcon> = {
   payments: HandCoins,
   expenses: CreditCard,
   journal: Notebook,
+  // payroll module. Three figures rather than the two of "Customers & vendors":
+  // the row is about the people INSIDE the company, and the marks have to say
+  // which side of the business you are looking at before the labels do.
+  payroll: UsersThree,
   banking: Bank,
 
   reports: ChartLineUp,

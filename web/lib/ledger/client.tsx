@@ -391,6 +391,133 @@ export function useLedger<T>(path: string | null): LedgerResult<T> {
   return { data, error, loading, reload };
 }
 
+/** A response that carries rows and Ledger's paging envelope. */
+type Paged<T> = { data: T[]; page: { count: number; has_more: boolean; next_cursor: string | null } };
+
+export type LedgerPages<T, E extends Paged<T>> = {
+  /** The FIRST page's envelope, whole — it carries whatever the endpoint puts
+   *  beside `data` (the journal's resolved `range`, a summary, a total). */
+  first: E | undefined;
+  /** Every row loaded so far, first page and each `loadMore` after it. */
+  rows: T[];
+  error: ApiErrorBody | undefined;
+  loading: boolean;
+  /** True only while a FOLLOWING page is in flight; the rows already on screen
+   *  stay on screen, so this drives a button's own spinner, never a skeleton. */
+  loadingMore: boolean;
+  /** The server's answer, not a guess from `rows.length` — `page.count` is the
+   *  size of the page in hand and says nothing about what follows it. */
+  hasMore: boolean;
+  loadMore: () => void;
+  reload: () => void;
+};
+
+/**
+ * Fetch a list path, and let the reader ask for the rest of it.
+ *
+ * Ledger pages every list: `limit` rows, `page.has_more`, and an opaque
+ * `page.next_cursor` to pass back for the next slice. Every screen in this app
+ * used to fetch page one and stop, which is invisible until a period has more
+ * rows than the limit — and then the screen is quietly wrong. The journal made
+ * it visible: 341 entries in 2026, 50 on screen, and a footer confidently
+ * reporting the page size as the total.
+ *
+ * The first page goes through `useLedger`, so it keeps the cache, the
+ * stale-while-revalidate and the invalidation every other read has. Following
+ * pages are held here in state and deliberately NOT cached: they are a reading
+ * position, not a resource, and re-entering the screen should start at the top
+ * again rather than restore a scroll somebody has forgotten making.
+ *
+ * The rows already fetched are never thrown away to fetch more — that is the
+ * whole point of accumulating rather than raising `limit` and re-requesting,
+ * which would blank the table on every press for exactly the reason `reload`
+ * stopped deleting its cache entry.
+ */
+export function useLedgerPages<T, E extends Paged<T>>(path: string | null): LedgerPages<T, E> {
+  const { transport } = useContext(Ctx);
+  const base = useLedger<E>(path);
+
+  const [more, setMore] = useState<E[]>([]);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreError, setMoreError] = useState<ApiErrorBody | undefined>(undefined);
+
+  // A new path is a new list. Following pages belong to the query that produced
+  // their cursors, so changing the period (or the entity) drops them; keeping
+  // them would staple June's rows under a filter that now says July.
+  useEffect(() => {
+    setMore([]);
+    setMoreError(undefined);
+  }, [path]);
+
+  // The same guard `useLedger` keeps, for the same reason: a slow page that
+  // lands after the reader has changed the filter must not append itself.
+  const latest = useRef<string | null>(null);
+  useEffect(() => {
+    latest.current = path;
+  }, [path]);
+
+  const last: E | undefined = more.length ? more[more.length - 1] : base.data;
+  const hasMore = last?.page.has_more ?? false;
+
+  const loadMore = useCallback(() => {
+    const cursor = last?.page.next_cursor;
+    if (!path || !transport || !cursor || loadingMore) return;
+    setLoadingMore(true);
+    setMoreError(undefined);
+    void (async () => {
+      const at = path;
+      try {
+        const response = await transport.request(withCursor(path, cursor));
+        if (latest.current !== at) return;
+        if (response.status >= 200 && response.status < 300) {
+          setMore((pages) => [...pages, response.body as E]);
+        } else {
+          const body = response.body as { error?: ApiErrorBody } | null;
+          setMoreError(
+            body?.error ?? {
+              code: "unexpected",
+              message: `The ledger answered HTTP ${response.status}.`,
+            },
+          );
+        }
+      } catch (thrown) {
+        if (latest.current !== at) return;
+        setMoreError({
+          code: "unavailable",
+          message: errorMessage(thrown, "Couldn't reach the ledger."),
+        });
+      } finally {
+        if (latest.current === at) setLoadingMore(false);
+      }
+    })();
+  }, [path, transport, last, loadingMore]);
+
+  const rows = useMemo(
+    () => [...(base.data?.data ?? []), ...more.flatMap((page) => page.data)],
+    [base.data, more],
+  );
+
+  return {
+    first: base.data,
+    rows,
+    // A failed "show more" is reported through the same banner as a failed
+    // first page, over the rows that did load — same bargain as everywhere else.
+    error: base.error ?? moreError,
+    loading: base.loading,
+    loadingMore,
+    hasMore,
+    loadMore,
+    reload: base.reload,
+  };
+}
+
+/** Add a cursor to a path that may or may not already carry a query string.
+ *  `qs` emits a leading `?` only when it has parameters, so the separator
+ *  cannot be assumed either way. */
+function withCursor(path: string, cursor: string): string {
+  return `${path}${path.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(cursor)}`;
+}
+
 /**
  * Tell every screen reading a path that it has changed.
  *

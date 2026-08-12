@@ -19,12 +19,15 @@ export const isGroup = (row: NavRow): row is Extract<NavRow, { children: NavItem
 // The nav answers ONE question — "what is in these books" — and the ordering is
 // the order a bookkeeper's day runs in, not the order the API documents.
 //
-// Sessions are NOT in here, and that is the point of the list. Asking the agent
-// for something is an act, not a place: the box is docked on every screen, the
-// sidebar carries the sessions themselves under their own heading, and the
-// "New session" row above this list starts one. A "Sessions" tab leading to a
-// page-shaped copy of the list already on screen was a destination that existed
-// to hold a button.
+// Sessions are NOT in here, and that is the point of the list. A "Sessions" tab
+// would lead to a page-shaped copy of the list that is already on screen — the
+// sidebar carries every session under its own heading — which is a destination
+// that exists to hold a button.
+//
+// There IS a screen for starting one (`sessions/new`, reached by the "New" row
+// above this list), and it is not in here either, for the same reason Search
+// isn't: it is an act, and the two rows above the nav are the two acts the
+// whole app is driven by.
 //
 // Messages sits second, directly under Overview and above everything that is a
 // record, because it is the only row that is addressed TO the reader: the
@@ -48,6 +51,11 @@ export const NAV: NavRow[] = [
   { to: "/bills", label: "Bills", icon: SECTION_ICONS.bills },
   { to: "/payments", label: "Payments", icon: SECTION_ICONS.payments },
   { to: "/expenses", label: "Expenses", icon: SECTION_ICONS.expenses },
+  // payroll module. Between what the company spent and the journal, because
+  // that is the order the month runs in: a payroll run is the largest thing
+  // most companies pay out, and the entry it posts is the one the bank line
+  // downstream gets matched against.
+  { to: "/payroll", label: "Payroll", icon: SECTION_ICONS.payroll },
   { to: "/journal", label: "Journal", icon: SECTION_ICONS.journal },
   { to: "/banking", label: "Banking", icon: SECTION_ICONS.banking },
   {

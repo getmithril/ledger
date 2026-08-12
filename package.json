@@ -26,6 +26,9 @@
     "test:watch": "vitest",
     "e2e": "node scripts/e2e.mjs",
     "e2e:auth": "node scripts/auth-e2e.mjs",
+    "e2e:payroll": "node scripts/payroll-e2e.mjs",
+    "e2e:ason": "node scripts/ason-connector-e2e.mjs",
+    "sync:ason": "node connectors/ason/cli.mjs",
     "typecheck": "tsc --noEmit",
     "e2e:mcp": "node scripts/mcp-e2e.mjs"
   },

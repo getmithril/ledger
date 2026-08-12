@@ -36,6 +36,11 @@ export const PREFIXES = {
   // Not "inv" — that is an invoice, and an id whose prefix is ambiguous is
   // exactly the failure prefixes exist to prevent.
   invitation: "invt",
+  // payroll module. Not "pay" — that is a payment, and a payroll run reversed
+  // by mistake because its id looked like one is the failure above, again.
+  payrollRun: "prun",
+  payrollWageType: "pwt",
+  payrollEmployee: "emp",
 } as const;
 
 export type ResourceKind = keyof typeof PREFIXES;

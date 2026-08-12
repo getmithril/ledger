@@ -27,6 +27,7 @@ import type * as lib_ids from "../lib/ids.js";
 import type * as lib_money from "../lib/money.js";
 import type * as lib_permissions from "../lib/permissions.js";
 import type * as lib_request from "../lib/request.js";
+import type * as lib_transcript from "../lib/transcript.js";
 import type * as mcp from "../mcp.js";
 import type * as migrations from "../migrations.js";
 import type * as model_audit from "../model/audit.js";
@@ -59,6 +60,11 @@ import type * as ops_threads from "../ops/threads.js";
 import type * as ops_trade from "../ops/trade.js";
 import type * as ops_types from "../ops/types.js";
 import type * as organizations from "../organizations.js";
+import type * as payroll_employees from "../payroll/employees.js";
+import type * as payroll_index from "../payroll/index.js";
+import type * as payroll_ops from "../payroll/ops.js";
+import type * as payroll_routes from "../payroll/routes.js";
+import type * as payroll_swissdec from "../payroll/swissdec.js";
 import type * as users from "../users.js";
 
 import type {
@@ -87,6 +93,7 @@ declare const fullApi: ApiFromModules<{
   "lib/money": typeof lib_money;
   "lib/permissions": typeof lib_permissions;
   "lib/request": typeof lib_request;
+  "lib/transcript": typeof lib_transcript;
   mcp: typeof mcp;
   migrations: typeof migrations;
   "model/audit": typeof model_audit;
@@ -119,6 +126,11 @@ declare const fullApi: ApiFromModules<{
   "ops/trade": typeof ops_trade;
   "ops/types": typeof ops_types;
   organizations: typeof organizations;
+  "payroll/employees": typeof payroll_employees;
+  "payroll/index": typeof payroll_index;
+  "payroll/ops": typeof payroll_ops;
+  "payroll/routes": typeof payroll_routes;
+  "payroll/swissdec": typeof payroll_swissdec;
   users: typeof users;
 }>;
 

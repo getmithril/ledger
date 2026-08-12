@@ -11,9 +11,17 @@
 // poll. The agent host still answers a TURN when it is done — there is no
 // token-by-token stream — but a long run says several things on the way, and
 // waiting until the end to show any of them is what made this screen feel dead.
-// Within a turn there are still exactly two honest things to show: that it is
-// working, and how long for. A fake progress bar over an unknown duration would
-// be worse than the clock, which is at least true.
+//
+// AND THE WORK BETWEEN THEM. A turn of prose is the agent talking; most of a
+// run is what it does while not talking, and that used to be a gap — four
+// silent minutes of reading the ledger and posting entries, shown as three
+// pulsing dots. The tool calls are now rows in the conversation
+// (`components/ledger/ToolTimeline.tsx`), folded into one block between the
+// paragraphs they happened between.
+//
+// It is still not a progress bar, and there is still nothing to invent inside a
+// call that has not returned: a running row counts up, which is true, and says
+// nothing about how far along it is, which is not knowable.
 //
 // Leave the page while a run is going and nothing is lost — the session is
 // recorded and the deployment drives it, not this tab. That is the whole reason
@@ -37,6 +45,7 @@ import { Loaded } from "@/components/ledger/Loaded";
 import { TableSkeleton } from "@/components/ledger/Table";
 import { Markdown } from "@/components/ledger/Markdown";
 import { Elapsed, SessionChip } from "@/components/ledger/Session";
+import { ToolTimeline, buildRenderList, type Turn } from "@/components/ledger/ToolTimeline";
 import { useQuery } from "convex/react";
 import { api as ledgerApi } from "@ledger/_generated/api";
 
@@ -171,13 +180,36 @@ function Conversation({
   /** Turns from the subscription, while the run is going. Absent once it has
    *  settled, at which point the recorded transcript is the better source — it
    *  is the one that survives a reload. */
-  live?: Array<{ role: string; text: string; isError?: boolean; at: string }>;
+  live?: Array<{
+    role: string;
+    text: string;
+    isError?: boolean;
+    at: string;
+    kind?: string;
+    toolName?: string;
+    toolUseId?: string;
+    durationMs?: number;
+  }>;
 }) {
-  // The live turns while there are any, the stored ones after. Both carry the
-  // opening question back as the first user turn, and rendering it would put
-  // the reader's own words on the screen above their own words.
-  const all = live?.length
-    ? live.map((t) => ({ role: t.role, text: t.text, is_error: t.isError, at: t.at }))
+  // The live turns while there are any, the stored ones after — NORMALISED HERE
+  // rather than downstream, because the two sources disagree about case and
+  // nothing past this line should have to know there are two of them. The
+  // subscription speaks the deployment's camelCase; the record speaks `/v1`'s
+  // snake_case; the timeline speaks neither and is handed one shape.
+  //
+  // Both carry the opening question back as the first user turn, and rendering
+  // it would put the reader's own words on the screen above their own words.
+  const all: Turn[] = live?.length
+    ? live.map((t) => ({
+        role: t.role,
+        text: t.text,
+        is_error: t.isError,
+        at: t.at,
+        kind: t.kind,
+        tool_name: t.toolName,
+        tool_use_id: t.toolUseId,
+        duration_ms: t.durationMs,
+      }))
     : (session.transcript ?? []);
   const turns = all.filter(
     (t, i) => !(i === 0 && t.role === "user" && t.text.trim() === session.prompt.trim()),
@@ -186,24 +218,53 @@ function Conversation({
   // ONE LIST, the opening question included. It is the same bubble as every
   // later one and the only thing that made it a special case was where it is
   // stored, which is not a distinction the reader has.
-  const said = [{ role: "user", text: session.prompt, is_error: false }, ...turns];
-  const latest = said.reduce((at, turn, i) => (turn.role === "user" ? i : at), 0);
-  const { list, ask, room } = useRoomForTheAnswer(said.filter((t) => t.role === "user").length);
+  const said: Turn[] = [
+    { role: "user", text: session.prompt, is_error: false, at: session.created_at },
+    ...turns,
+  ];
+  const questions = said.filter((t) => t.role === "user" && (t.kind ?? "text") === "text");
+  const { list, ask, room } = useRoomForTheAnswer(questions.length);
+
+  // Prose stays prose; runs of tool calls fold into one block between the
+  // paragraphs they happened between.
+  const nodes = buildRenderList(said);
+  const running = session.status === "running";
+  // The room is measured from the LAST thing asked, whether that is the opening
+  // question or the ninth follow-up. Found over the nodes rather than the turns
+  // because that is what carries the ref.
+  const latest = nodes.reduce(
+    (found, node, i) => (node.kind === "turn" && node.turn.role === "user" ? i : found),
+    0,
+  );
 
   return (
+    // KEYED BY POSITION, which is safe here because the list only ever grows at
+    // the end: a turn is appended, and a tool result folds into the row above
+    // rather than becoming a node. So an element's key does not change under it
+    // and nothing remounts — which is what makes the entry animations below fire
+    // once, when a node genuinely arrives, instead of on every re-render.
     <div ref={list} className="flex flex-col gap-5">
-      {said.map((turn, i) =>
-        turn.role === "user" ? (
-          // The one the room is measured from — the last thing asked, whether
-          // that is the question that opened the session or the ninth follow-up.
-          <Asked key={i} prompt={turn.text} ref={i === latest ? ask : undefined} />
+      {nodes.map((node, i) =>
+        node.kind === "timeline" ? (
+          <ToolTimeline key={i} rows={node.rows} live={running} />
+        ) : node.turn.role === "user" ? (
+          // THE ONE THING THAT DOES NOT ANIMATE IN, and not for want of taste:
+          // `useRoomForTheAnswer` scrolls this element to the top of the box by
+          // measuring `getBoundingClientRect().top`, and a transform is in that
+          // measurement — so a question parked while it was still sliding would
+          // come to rest eight pixels off. It also has not "arrived": the reader
+          // wrote it, and it appears the instant they press send.
+          <Asked key={i} prompt={node.turn.text} ref={i === latest ? ask : undefined} />
         ) : (
+          // Answers arrive, so answers come in — the same 8px lift as a table
+          // row. No stagger: a paragraph lands on its own, minutes after the
+          // last one, with nothing to queue behind.
           <div
             key={i}
-            className="text-[13.5px]"
-            style={turn.is_error ? { color: "var(--red)" } : undefined}
+            className="list-row-enter text-[13.5px]"
+            style={node.turn.is_error ? { color: "var(--red)" } : undefined}
           >
-            <Markdown>{turn.text}</Markdown>
+            <Markdown>{node.turn.text}</Markdown>
           </div>
         ),
       )}

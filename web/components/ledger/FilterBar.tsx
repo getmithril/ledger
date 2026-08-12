@@ -11,10 +11,23 @@
 // `undefined` is a REAL VALUE here and means "no filter". It has to be, because
 // `lib/ledger/client.ts:qs` drops undefined parameters and Ledger rejects an
 // empty one — `?status=` is a 400, not "everything".
+//
+// The selection is one pill that TRAVELS to the segment you clicked, measured
+// here and animated by `.seg-thumb` in globals.css. That costs a measurement
+// pass the obvious version — a background on whichever button is active —
+// does not, and buys the one thing it cannot have: a reader who sees where
+// their selection went instead of having to find it again.
 
-import type { ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 export type FilterOption = { value: string | undefined; label: ReactNode };
+
+// `useLayoutEffect` warns when React renders on the server, where there is no
+// layout to read. The environment decides this once and never changes its mind,
+// so the hook order is as fixed as if it were written out — and measuring
+// BEFORE the browser paints is what keeps the pill from appearing a frame late,
+// under the wrong word, on every page that opens with a filter already set.
+const useMeasure = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 export function FilterBar({
   options,
@@ -27,28 +40,79 @@ export function FilterBar({
   onChange: (value: string | undefined) => void;
   label?: string;
 }) {
+  const row = useRef<HTMLDivElement>(null);
+  const segments = useRef<(HTMLButtonElement | null)[]>([]);
+  /** Where the travelling pill is, in the row's own coordinates. Null until the
+   *  first measurement, and while `value` names no segment — a filter set from
+   *  a URL to something this row doesn't offer shows no selection rather than a
+   *  lie about which one is on. */
+  const [pill, setPill] = useState<{ left: number; width: number } | null>(null);
+
+  const selected = options.findIndex((option) => option.value === value);
+
+  useMeasure(() => {
+    const segment = segments.current[selected];
+    if (!segment) {
+      setPill(null);
+      return;
+    }
+    const place = () => {
+      const left = segment.offsetLeft;
+      const width = segment.offsetWidth;
+      // Same numbers, same object: a ResizeObserver that fires on every layout
+      // must not re-render the row each time it agrees with itself.
+      setPill((prev) => (prev && prev.left === left && prev.width === width ? prev : { left, width }));
+    };
+    place();
+    // A segment's width is not settled at first paint — the webfont lands after
+    // it, and the row can be squeezed by the header it sits in. Either one
+    // leaves the pill sitting off the word it belongs under, so it is measured
+    // again whenever the segment or the row changes size rather than once.
+    const resize = new ResizeObserver(place);
+    resize.observe(segment);
+    if (row.current) resize.observe(row.current);
+    return () => resize.disconnect();
+  }, [selected, options.length]);
+
   return (
     <div
+      ref={row}
       role="radiogroup"
       aria-label={label}
-      className="inline-flex gap-0.5 p-[3px] rounded-full"
+      className="relative inline-flex gap-0.5 p-[3px] rounded-full"
       style={{ background: "rgba(var(--ink-rgb),0.05)", boxShadow: "inset 0 0 0 1px var(--line)" }}
     >
-      {options.map((option) => {
+      {pill && (
+        <span
+          aria-hidden
+          // Inset by the row's own padding, so it is the segment's box and not
+          // the gap around it that the pill fills. It mounts already at the
+          // right place — a transition needs a previous value to animate from,
+          // which the first paint doesn't have and shouldn't invent.
+          className="seg-thumb absolute left-0 top-[3px] bottom-[3px] rounded-full pointer-events-none"
+          style={{
+            width: pill.width,
+            transform: `translate3d(${pill.left}px, 0, 0)`,
+            background: "var(--surface)",
+            boxShadow: "var(--glass-edge), var(--sh-sm)",
+          }}
+        />
+      )}
+      {options.map((option, index) => {
         const active = option.value === value;
         return (
           <button
             key={option.value ?? "__all"}
+            ref={(element) => {
+              segments.current[index] = element;
+            }}
             type="button"
             role="radio"
             aria-checked={active}
             onClick={() => onChange(option.value)}
-            className="h-[26px] px-3 rounded-full border-none cursor-pointer text-[12.5px] font-medium whitespace-nowrap transition-[color,background] duration-150"
-            style={{
-              color: active ? "var(--ink)" : "var(--steel)",
-              background: active ? "var(--surface)" : "transparent",
-              boxShadow: active ? "var(--glass-edge), var(--sh-sm)" : "none",
-            }}
+            // `relative` puts the label above the pill travelling underneath it.
+            className="relative h-[26px] px-3 rounded-full border-none bg-transparent cursor-pointer text-[12.5px] font-medium whitespace-nowrap transition-[color] duration-200"
+            style={{ color: active ? "var(--ink)" : "var(--steel)" }}
           >
             {option.label}
           </button>

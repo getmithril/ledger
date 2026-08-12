@@ -56,6 +56,13 @@ export default function SettingsPage() {
                 <Fact label="Tax registered">{entity.tax_registered ? "Yes" : "No"}</Fact>
                 <Fact label="Filing frequency">{humanize(entity.tax_filing_frequency)}</Fact>
                 {entity.tax_scheme && <Fact label="Tax scheme">{humanize(entity.tax_scheme)}</Fact>}
+                {/* Beside "Opened", because the two dates are constantly
+                    mistaken for each other and the difference is the whole
+                    question: one is when this software started, the other is
+                    when the responsibility did. */}
+                <Fact label="Mandate starts">
+                  {entity.mandate_start_date ? day(entity.mandate_start_date) : undefined}
+                </Fact>
                 <Fact label="Opened">{day(entity.created_at.slice(0, 10))}</Fact>
               </Facts>
             )}

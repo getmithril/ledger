@@ -30,7 +30,14 @@ import {
   useEntityId,
   useLedger,
 } from "@/lib/ledger/client";
-import { CHOOSE, NEW, SESSIONS, api as apiPath, href } from "@/lib/ledger/paths";
+import {
+  CHOOSE,
+  NEW,
+  SESSIONS,
+  api as apiPath,
+  href,
+  startingSession,
+} from "@/lib/ledger/paths";
 import { SOLO } from "@/lib/ledger/mode";
 import type { AgentSession, Overview, Page as PageEnvelope } from "@/lib/ledger/types";
 import { NavTransitionProvider, PageTransition, useNav } from "./PageTransition";
@@ -488,24 +495,31 @@ function SessionDot({ status }: { status: AgentSession["status"] }) {
 }
 
 /**
- * Starting one — a row that goes nowhere.
+ * Starting one.
  *
  * It sits with Search rather than in the "Books" list, because it is not one of
  * the books' sections: it is an ACT, and the two rows above the nav are the two
- * acts the whole app is driven by. What it does is put the caret in the box
- * docked at the bottom of the screen — and step off a session's own page first,
- * where that box would otherwise be continuing the conversation being read.
+ * acts the whole app is driven by.
+ *
+ * It GOES SOMEWHERE — `sessions/new`, which offers a few openings and hands the
+ * caret to the box docked at the bottom of the screen. It used to do only the
+ * second half of that, on the theory that a box already on screen needs no page
+ * to be typed in; what that theory missed is that pressing a control and seeing
+ * the screen not change reads as a control that is broken, however well the
+ * caret moved.
  *
  * Nothing at all for somebody who may only read, exactly as the composer it
  * points at renders nothing for them. A control that opens a box that is not
  * there is worse than the absence.
  */
-function NewSessionRow() {
+function NewSessionRow({ pathname }: { pathname: string }) {
   const { start } = useNewSession();
   const can = useCan();
   if (!can("books.write")) return null;
   return (
     <SidebarMenuButton
+      isActive={startingSession(pathname)}
+      onClick={() => start()}
       // "New" is what it says and "New session" is what it does. The word on
       // its own is enough BECAUSE of where it sits — directly above the list of
       // sessions, which is the only thing in this sidebar you can have a new
@@ -514,7 +528,6 @@ function NewSessionRow() {
       // is no list underneath to say it for us.
       aria-label="New session"
       tooltip="New session — ⇧⌘O"
-      onClick={start}
       // The plus is a 22px disc rather than a 16px glyph, so the padding is
       // pulled in by the difference: the label then starts on exactly the same
       // x as "Search" above it, which is the one thing that would give this
@@ -547,9 +560,10 @@ function NewSessionRow() {
  * account footer off the bottom of the window.
  *
  * THIS IS THE RECORD, all of it, and not a preview of a page elsewhere — there
- * is no Sessions page any more, and a list that stopped at the most recent
- * handful would put the session from March out of reach for good. It shows
- * everything the one fetch returns, which is what `SESSIONS` asks for.
+ * is no Sessions index, only the screen that starts one, and a list that
+ * stopped at the most recent handful would put the session from March out of
+ * reach for good. It shows everything the one fetch returns, which is what
+ * `SESSIONS` asks for.
  */
 function SessionList({
   base,
@@ -620,7 +634,7 @@ function AppSidebar() {
                 <SearchRow />
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <NewSessionRow />
+                <NewSessionRow pathname={pathname} />
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarGroupContent>

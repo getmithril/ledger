@@ -174,10 +174,12 @@ const us = await expectOk("create US entity (California)", "POST", "/v1/entities
   subdivision: "CA",
   tax_id: "94-3217831",
   tax_filing_frequency: "quarterly",
+  mandate_start_date: "2025-01-01",
   external_id: `us-${Date.now()}`,
 });
 const US = us?.id;
 eq("functional currency defaults to USD", us?.functional_currency, "USD");
+eq("mandate start date is kept", us?.mandate_start_date, "2025-01-01");
 check("seeded a chart of accounts", (us?.seeded?.accounts ?? 0) > 30);
 
 await expectError("invalid EIN rejected", "invalid_field", "POST", "/v1/entities", {
@@ -185,6 +187,23 @@ await expectError("invalid EIN rejected", "invalid_field", "POST", "/v1/entities
 });
 await expectError("invalid state rejected", "invalid_field", "POST", "/v1/entities", {
   name: "Bad state", jurisdiction: "US", subdivision: "XX",
+});
+await expectError("invalid mandate start date rejected", "invalid_field", "POST", "/v1/entities", {
+  name: "Bad handover", jurisdiction: "US", mandate_start_date: "01.01.2025",
+});
+
+// The handover date is the one fact on an entity that is renegotiated rather
+// than fixed, so it patches — and clears.
+const moved = await expectOk("move the mandate start date", "PATCH", `/v1/entities/${US}`, {
+  mandate_start_date: "2025-04-01",
+});
+eq("the new date is on the entity", moved?.mandate_start_date, "2025-04-01");
+const cleared = await expectOk("clear the mandate start date", "PATCH", `/v1/entities/${US}`, {
+  mandate_start_date: null,
+});
+eq("clearing leaves no date", cleared?.mandate_start_date, undefined);
+await expectOk("put the mandate start date back", "PATCH", `/v1/entities/${US}`, {
+  mandate_start_date: "2025-01-01",
 });
 
 const usAccounts = await expectOk("list US chart of accounts", "GET", `/v1/entities/${US}/accounts?limit=200`);

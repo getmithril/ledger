@@ -22,6 +22,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { authTables } from "@convex-dev/auth/server";
+import { PAYROLL_TABLES } from "./payroll"; // payroll module
 
 /** The roles and capabilities are defined in lib/permissions.ts; only their
  *  shapes are here. Stored as plain strings rather than a union so that adding
@@ -237,6 +238,26 @@ export default defineSchema({
     ),
     /** Jurisdiction-specific accounting scheme, e.g. CH "effective" vs "saldo". */
     taxScheme: v.optional(v.string()),
+    /**
+     * The day these books become ours — `YYYY-MM-DD`.
+     *
+     * Almost no set of books opened here is the company's first, and the
+     * question every agent asks in its first hour is the same one: from when
+     * are we responsible? Before this date the numbers belong to whoever kept
+     * them before, and what crosses the line is an opening balance rather than
+     * a transaction to post.
+     *
+     * OPTIONAL, and absent is a real answer — a company that started last week
+     * has no handover, and books opened by an API caller that never had a
+     * mandate should not be made to invent one. Absent means "no date was
+     * agreed", not "today".
+     *
+     * NOT ENFORCED. Nothing refuses a posting dated before it: a correction to
+     * last year's figures is a normal thing to do, and a ledger that blocked it
+     * would be wrong more often than the date is. It is a fact about the
+     * engagement, kept where the agent reads facts about the company.
+     */
+    mandateStartDate: v.optional(v.string()),
     address: v.optional(address),
     status: v.union(v.literal("active"), v.literal("archived")),
     /** Monotonic counters for human-facing document numbers (INV-0007 etc). */
@@ -846,7 +867,20 @@ export default defineSchema({
     answer: v.optional(v.string()),
     /** Why it ended badly, in the agent host's words. */
     error: v.optional(v.string()),
-    /** Every text turn, oldest first. Absent until the run finishes. */
+    /**
+     * Every turn, oldest first. Absent until the run finishes.
+     *
+     * NOT JUST THE PROSE. A turn is what the agent said OR how it got there —
+     * `kind` says which — because "what did this agent actually do to my books"
+     * is a question the answer alone does not settle. An agent that reports a
+     * reconciliation is making a claim; the tool calls under it are the
+     * evidence, and an audit trail that keeps the claim and throws away the
+     * evidence is the wrong half.
+     *
+     * `kind` ABSENT MEANS PROSE, which is what every row written before the
+     * timeline existed is. No migration: the old rows read correctly under the
+     * new field's default.
+     */
     transcript: v.optional(
       v.array(
         v.object({
@@ -854,6 +888,16 @@ export default defineSchema({
           text: v.string(),
           isError: v.optional(v.boolean()),
           at: v.string(),
+          /** `text` | `tool_use` | `tool_result` | `thinking` | `span`, in the
+           *  agent host's own vocabulary. Deliberately a loose string rather
+           *  than a union: a host that grows a sixth kind should widen this
+           *  record, not fail to be written to it. */
+          kind: v.optional(v.string()),
+          toolName: v.optional(v.string()),
+          /** Pairs a call to its result — the only thing saying two adjacent
+           *  rows are one event. */
+          toolUseId: v.optional(v.string()),
+          durationMs: v.optional(v.number()),
         }),
       ),
     ),
@@ -1262,4 +1306,9 @@ export default defineSchema({
   })
     .index("by_token_hash", ["tokenHash"])
     .index("by_user", ["userId"]),
+
+  // ------------------------------------------------------------- payroll module
+  // Its two tables are defined in `convex/payroll/schema.ts`. Deleting this one
+  // line and the import at the top removes them from the data model.
+  ...PAYROLL_TABLES,
 });

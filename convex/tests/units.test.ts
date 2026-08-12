@@ -36,6 +36,14 @@ import {
   ROLE_META,
   type PermissionOverrides,
 } from "../lib/permissions";
+import {
+  fit,
+  isProse,
+  TOOL_TEXT_MAX,
+  TRANSCRIPT_BYTES_MAX,
+  type Turn,
+} from "../lib/transcript";
+import { pageOf } from "../model/paginate";
 import { CH } from "../jurisdictions/ch";
 import { US } from "../jurisdictions/us";
 import { getJurisdiction, listJurisdictions } from "../jurisdictions";
@@ -990,5 +998,126 @@ describe("permissions", () => {
       expect(ROLE_META[r]?.label?.length).toBeGreaterThan(0);
       expect(ROLE_META[r]?.blurb?.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe("transcript fitting", () => {
+  const prose = (text: string, role = "assistant"): Turn => ({
+    role,
+    text,
+    at: "2026-08-12T10:00:00.000Z",
+  });
+  const call = (text: string): Turn => ({
+    role: "assistant",
+    text,
+    at: "2026-08-12T10:00:00.000Z",
+    kind: "tool_use",
+    toolName: "post_journal_entry",
+  });
+
+  it("leaves a small conversation exactly as it found it", () => {
+    const turns = [prose("What is the balance?", "user"), call("{}"), prose("It is 400.")];
+    expect(fit(turns)).toEqual(turns);
+  });
+
+  it("cuts a long tool output down but never a long answer", () => {
+    const long = "x".repeat(TOOL_TEXT_MAX * 3);
+    const [answer, tool] = fit([prose(long), call(long)]);
+
+    // The prose is the record. It survives at full length whatever it costs.
+    expect(answer.text).toHaveLength(long.length);
+    // The machinery is evidence, and the first part of it is the evidence.
+    expect(tool.text.startsWith("x".repeat(TOOL_TEXT_MAX))).toBe(true);
+    expect(tool.text).toContain("truncated");
+    expect(tool.text.length).toBeLessThan(long.length);
+  });
+
+  it("drops the oldest tool calls when even trimmed they will not fit, and says so", () => {
+    // Each trimmed call is ~1.5KB, so several hundred of them cannot fit the
+    // budget however they are cut.
+    const many = Array.from({ length: 900 }, (_, i) => call(`${i}:${"y".repeat(TOOL_TEXT_MAX * 2)}`));
+    const kept = fit([prose("Reconcile January.", "user"), ...many, prose("Done — 900 entries.")]);
+
+    expect(JSON.stringify(kept).length).toBeLessThanOrEqual(TRANSCRIPT_BYTES_MAX);
+
+    // Both ends of the conversation are still there.
+    expect(kept.some((t) => t.text === "Reconcile January.")).toBe(true);
+    expect(kept.some((t) => t.text === "Done — 900 entries.")).toBe(true);
+
+    // The head went, not the tail: "what did it just do" is the question a
+    // finished session gets asked.
+    const surviving = kept.filter((t) => t.kind === "tool_use");
+    expect(surviving.length).toBeGreaterThan(0);
+    expect(surviving[surviving.length - 1].text.startsWith("899:")).toBe(true);
+    expect(surviving[0].text.startsWith("0:")).toBe(false);
+
+    // And the gap is admitted rather than left for somebody to discover.
+    expect(kept[0].toolName).toBe("elided");
+    expect(kept[0].text).toMatch(/^\d+ earlier tool calls were dropped/);
+  });
+
+  it("keeps prose even when prose alone is over budget", () => {
+    // Nothing left to drop: the loop has to stop rather than empty the record.
+    const huge = Array.from({ length: 40 }, () => prose("z".repeat(20_000)));
+    const kept = fit(huge);
+    expect(kept).toHaveLength(huge.length);
+    expect(kept.every((t) => t.text.length === 20_000)).toBe(true);
+  });
+
+  it("treats a turn with no kind as prose, which is what old rows are", () => {
+    expect(isProse({})).toBe(true);
+    expect(isProse({ kind: "text" })).toBe(true);
+    expect(isProse({ kind: "tool_result" })).toBe(false);
+  });
+});
+
+/**
+ * The listing envelope.
+ *
+ * `page.count` is the size of the page in hand. That reads as obvious written
+ * down and is not obvious at a call site, where `count` beside a list of rows
+ * invites being rendered as the total — the journal screen did exactly that and
+ * announced a truncated month as "50 entries of 50", complete at the moment it
+ * was not. `has_more` is the only field that says a list was cut, so it gets a
+ * test that fails if `count` ever starts meaning something else.
+ */
+describe("list paging", () => {
+  const rows = Array.from({ length: 62 }, (_, i) => ({ id: `e${i + 1}` }));
+  const key = (row: { id: string }) => row.id;
+
+  it("counts the page in hand, never the result set behind it", () => {
+    const first = pageOf(rows, 50, undefined, key);
+    expect(first.data).toHaveLength(50);
+    expect(first.page.count).toBe(50);
+    expect(first.page.count).not.toBe(rows.length);
+    // The one field a reader can trust to mean "there is more than this".
+    expect(first.page.has_more).toBe(true);
+    expect(first.page.next_cursor).toBe("e50");
+  });
+
+  it("walks the whole set by cursor, skipping and repeating nothing", () => {
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (;;) {
+      const page = pageOf(rows, 50, cursor, key);
+      seen.push(...page.data.map(key));
+      if (!page.page.has_more) break;
+      cursor = page.page.next_cursor ?? undefined;
+    }
+    expect(seen).toEqual(rows.map(key));
+  });
+
+  it("says so on the last page rather than offering a cursor to nowhere", () => {
+    const last = pageOf(rows, 50, "e50", key);
+    expect(last.page.count).toBe(12);
+    expect(last.page.has_more).toBe(false);
+    expect(last.page.next_cursor).toBeNull();
+  });
+
+  it("does not claim more when the limit exactly covers the set", () => {
+    const exact = pageOf(rows, 62, undefined, key);
+    expect(exact.page.count).toBe(62);
+    expect(exact.page.has_more).toBe(false);
+    expect(exact.page.next_cursor).toBeNull();
   });
 });

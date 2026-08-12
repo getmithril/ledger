@@ -19,6 +19,23 @@ const nextConfig = {
     // having them is not a runtime toggle.
     NEXT_PUBLIC_LEDGER_SOLO: process.env.LEDGER_API_KEY ? "1" : "0",
   },
+  typescript: {
+    // NOT a licence to ship broken types — `npm run typecheck` in this
+    // directory still checks every file here, and is the gate that matters.
+    //
+    // What this turns off is Next checking the BACKEND on the way past. The
+    // `@ledger/*` alias points at ../convex, so importing `api` pulls
+    // convex/_generated/api.d.ts, which type-imports every backend module,
+    // one of which (`convex/agent.ts`) imports `@brain/convex` — a
+    // `file:../brain-convex` dependency on a SIBLING CHECKOUT. That directory
+    // exists on a developer's machine and nowhere else, so no build that
+    // starts from a git clone can resolve it, and the deploy fails on three
+    // errors in a file this app does not own and cannot fix.
+    //
+    // The alias is worth keeping: it is what makes the client's Convex calls
+    // typed against the real backend while a developer has both checkouts.
+    ignoreBuildErrors: true,
+  },
   experimental: {
     // Prefetch on hover rather than on viewport-enter: the sidebar lists every
     // section at once, so viewport prefetch would fire a render of all of them

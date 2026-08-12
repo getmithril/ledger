@@ -55,9 +55,20 @@ export const SESSIONS_RESOURCE = "/sessions";
  * The page that used to hold a second, longer copy of it is gone — a list on
  * screen at all times does not need a page-shaped version of itself — so this
  * one path is the whole record, one cache entry, and one `invalidate` when a
- * session is started.
+ * session is started. `NEW_SESSION` below is a screen for STARTING one, which
+ * is a different thing and shows no list at all.
  */
 export const SESSIONS = `${SESSIONS_RESOURCE}?limit=100`;
+
+/**
+ * The screen you start one on.
+ *
+ * It sits under `/sessions/` beside the sessions themselves because that is
+ * what it is about, and `new` can never collide with a session's id — Ledger's
+ * are `ses_…` — so Next's static segment winning over the dynamic one is the
+ * right answer here rather than a coincidence to be nervous about.
+ */
+export const NEW_SESSION = `${SESSIONS_RESOURCE}/new`;
 
 /**
  * The session being READ, if that is what is on screen.
@@ -68,12 +79,19 @@ export const SESSIONS = `${SESSIONS_RESOURCE}?limit=100`;
  * passed down, because the composer is docked in the shell and has no page
  * above it to be told by.
  *
- * Only a session's own page matches, which is the whole of what is under
- * `…/sessions/` now — there is no index left to exclude.
+ * `new` is excluded, and that exclusion is load-bearing: the screen that STARTS
+ * a session lives at `…/sessions/new`, and a composer that read it as a session
+ * id would post the first question to `/sessions/new/messages` — a follow-up to
+ * a conversation that does not exist.
  */
 export function sessionOnScreen(pathname: string): string | null {
   const found = /^\/l\/[^/]+\/[^/]+\/sessions\/([^/]+)\/?$/.exec(pathname);
-  return found ? found[1] : null;
+  return found && found[1] !== "new" ? found[1] : null;
+}
+
+/** Whether the screen on the address is the one that starts a session. */
+export function startingSession(pathname: string): boolean {
+  return /^\/l\/[^/]+\/[^/]+\/sessions\/new\/?$/.test(pathname);
 }
 
 export const SIGN_IN = "/signin";

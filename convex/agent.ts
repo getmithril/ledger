@@ -33,6 +33,7 @@ import { internalAction, internalMutation, internalQuery, query } from "./_gener
 import type { Doc, Id } from "./_generated/dataModel";
 import { createFunctionHandle } from "convex/server";
 import { requireMember, requireUser } from "./model/session";
+import { fit, type Turn } from "./lib/transcript";
 
 const brain = new Brain(components.brain);
 
@@ -46,6 +47,12 @@ const STATUS: Record<BrainStatus, Doc<"agentSessions">["status"]> = {
   error: "failed",
   timed_out: "expired",
 };
+
+/** The stored shape and the pure module's must agree. Checked here, once, so
+ *  `lib/transcript.ts` can stay free of the schema and the generated types. */
+type StoredTurn = NonNullable<Doc<"agentSessions">["transcript"]>[number];
+const _turnsAgree: Turn extends StoredTurn ? (StoredTurn extends Turn ? true : never) : never = true;
+void _turnsAgree;
 
 // ------------------------------------------------------------------- config
 
@@ -227,12 +234,18 @@ export const record = internalMutation({
     await ctx.db.patch(session._id, {
       ...(turns.length
         ? {
-            transcript: turns.map((t) => ({
-              role: t.role,
-              text: t.text,
-              isError: t.isError,
-              at: t.at,
-            })),
+            transcript: fit(
+              turns.map((t) => ({
+                role: t.role,
+                text: t.text,
+                isError: t.isError,
+                at: t.at,
+                kind: t.kind,
+                toolName: t.toolName,
+                toolUseId: t.toolUseId,
+                durationMs: t.durationMs,
+              })),
+            ),
           }
         : {}),
       status,
@@ -376,6 +389,10 @@ export const watch = query({
           text: v.string(),
           isError: v.optional(v.boolean()),
           at: v.string(),
+          kind: v.optional(v.string()),
+          toolName: v.optional(v.string()),
+          toolUseId: v.optional(v.string()),
+          durationMs: v.optional(v.number()),
         }),
       ),
     }),
@@ -411,6 +428,10 @@ export const watch = query({
       text: t.text,
       isError: t.isError,
       at: t.at,
+      kind: t.kind,
+      toolName: t.toolName,
+      toolUseId: t.toolUseId,
+      durationMs: t.durationMs,
     }));
 
     // Before the component has been told about it there is nothing to mirror,
@@ -418,8 +439,24 @@ export const watch = query({
     const live = session.brainComponentId
       ? await brain.messages(ctx, session.brainComponentId)
       : [];
+    // THE LIVE ROWS ARE THE UNTRIMMED ONES. `fit` cuts a long tool output down
+    // before it is written to the record, and does not run here — while the run
+    // is going the component holds the host's own text, and a screen watching
+    // it should show what it has. The record is the smaller, permanent version
+    // of the same thing, which is the right way round: the trimming buys a row
+    // that can be stored forever, and nothing is being hidden in the moment it
+    // is most useful.
     const turns = live.length
-      ? live.map((t) => ({ role: t.role, text: t.text, isError: t.isError, at: t.at }))
+      ? live.map((t) => ({
+          role: t.role,
+          text: t.text,
+          isError: t.isError,
+          at: t.at,
+          kind: t.kind,
+          toolName: t.toolName,
+          toolUseId: t.toolUseId,
+          durationMs: t.durationMs,
+        }))
       : recorded;
 
     // THE MIRROR RUNS BEHIND THE RECORD, by a poll at least: a follow-up is
